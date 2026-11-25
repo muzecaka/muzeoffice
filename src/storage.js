@@ -38,10 +38,24 @@ export function saveRecord(record) {
 export const getRecord = (id) => tx('readonly', (s) => s.get(id));
 export const deleteRecord = (id) => tx('readwrite', (s) => s.delete(id));
 
+const PENDING = '__pending_open';
+
+/** Holds a file across a page reload (used when the app reloads itself to update). */
+export function savePendingFile(file) {
+  return tx('readwrite', (s) => s.put({ id: PENDING, file, name: file.name, type: file.type, updated: Date.now() }));
+}
+export async function takePendingFile() {
+  const rec = await tx('readonly', (s) => s.get(PENDING));
+  if (!rec) return null;
+  await tx('readwrite', (s) => s.delete(PENDING));
+  if (Date.now() - rec.updated > 5 * 60 * 1000) return null;
+  return new File([rec.file], rec.name, { type: rec.type });
+}
+
 /** Lists records without their (possibly large) data payload. */
 export async function listRecords() {
-  const all = await tx('readonly', (s) => s.getAll());
-  return (all || [])
+  const all = (await tx('readonly', (s) => s.getAll()) || []).filter((r) => r.id !== PENDING);
+  return all
     .map(({ id, name, kind, updated }) => ({ id, name, kind, updated }))
     .sort((a, b) => b.updated - a.updated);
 }

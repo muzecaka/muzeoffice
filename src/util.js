@@ -246,3 +246,13 @@ export function formatDate(ts) {
 }
 
 export function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+// ---------- stale build detection ----------
+const CHUNK_ERR = /dynamically imported module|Importing a module script failed|error loading dynamically imported module|Unable to preload CSS/i;
+export const isChunkError = (err) => CHUNK_ERR.test(String(err?.message || err || ''));
+/** If err means this tab runs an outdated build, asks the app to reload into the new one. */
+export function handleStale(err, file) {
+  if (!isChunkError(err)) return false;
+  window.dispatchEvent(new CustomEvent('muze:stale', { detail: { file } }));
+  return true;
+}

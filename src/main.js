@@ -1,8 +1,8 @@
 import './styles.css';
 import { registerSW } from 'virtual:pwa-register';
-import { h, $, uid, toast, busy, modal, pickFiles, fileKind, baseName, extOf, ACCEPT, formatDate, dropdown, promptText, confirmBox, downloadBlob, escapeHtml } from './util.js';
+import { h, $, uid, toast, busy, modal, pickFiles, fileKind, baseName, extOf, ACCEPT, formatDate, dropdown, promptText, confirmBox, downloadBlob, escapeHtml, isChunkError, handleStale } from './util.js';
 import { icon } from './icons.js';
-import { saveRecord, getRecord, deleteRecord, listRecords, requestPersistence } from './storage.js';
+import { saveRecord, getRecord, deleteRecord, listRecords, requestPersistence, savePendingFile, takePendingFile } from './storage.js';
 import { TEMPLATES } from './templates.js';
 
 const app = document.getElementById('app');
@@ -22,6 +22,27 @@ const loaders = {
   pdf: () => import('./editors/pdf.js'),
 };
 export const loadEditor = (kind) => loaders[kind]();
+
+// ---------------- recovering from a new deployment ----------------
+// A tab opened before a deploy still references the previous build's code files, which no
+// longer exist on the server. When that happens we reload into the new version.
+
+export async function reloadForUpdate(file) {
+  let last = 0;
+  try { last = +sessionStorage.getItem('muze-reloaded') || 0; } catch { /* ignore */ }
+  if (Date.now() - last < 15000) {
+    toast('MuzeOffice was updated. Please refresh the page.', 'error', 8000);
+    return;
+  }
+  try { sessionStorage.setItem('muze-reloaded', String(Date.now())); } catch { /* ignore */ }
+  if (file) { try { await savePendingFile(file); } catch { /* ignore */ } }
+  try { await current?.flush?.(); } catch { /* ignore */ }
+  toast('Updating MuzeOffice…');
+  try { const reg = await navigator.serviceWorker?.getRegistration(); await reg?.update(); reg?.waiting?.postMessage({ type: 'SKIP_WAITING' }); } catch { /* ignore */ }
+  location.reload();
+}
+window.addEventListener('muze:stale', (e) => reloadForUpdate(e.detail?.file));
+window.addEventListener('unhandledrejection', (e) => { if (isChunkError(e.reason)) { e.preventDefault(); reloadForUpdate(); } });
 
 // ---------------- routing ----------------
 
@@ -43,6 +64,7 @@ async function route() {
     else current = await renderHome();
   } catch (err) {
     console.error(err);
+    if (isChunkError(err)) { reloadForUpdate(); return; }
     toast(err.message || 'Something went wrong', 'error', 5000);
     if (view) location.hash = '#/';
   }
@@ -90,6 +112,7 @@ export async function openFile(file) {
     location.hash = `#/edit/${rec.id}`;
   } catch (err) {
     console.error(err);
+    if (isChunkError(err)) { b.close(); await reloadForUpdate(file); return; }
     toast(`Could not open ${file.name}: ${err.message}`, 'error', 6000);
   } finally {
     b.close();
@@ -284,7 +307,7 @@ async function downloadRecord(id) {
     const { blob, name } = await mod.download(rec);
     await downloadBlob(blob, name);
   } catch (err) {
-    toast(`Download failed: ${err.message}`, 'error');
+    if (!handleStale(err)) toast(`Download failed: ${err.message}`, 'error');
   } finally { b.close(); }
 }
 
@@ -376,7 +399,7 @@ async function renderConverter() {
       resultBox.scrollIntoView({ behavior: 'smooth' });
     } catch (err) {
       console.error(err);
-      toast(`Conversion failed: ${err.message}`, 'error', 6000);
+      if (!handleStale(err)) toast(`Conversion failed: ${err.message}`, 'error', 6000);
     } finally { b.close(); }
   }
 
@@ -409,6 +432,8 @@ async function renderConverter() {
 window.addEventListener('hashchange', route);
 route();
 requestPersistence();
+// Re-open a file that was being opened when the app reloaded itself to update.
+takePendingFile().then((f) => { if (f) openFile(f); }).catch(() => {});
 
 // Open files passed by the OS when installed ("Open with MuzeOffice").
 if ('launchQueue' in window) {

@@ -1,6 +1,6 @@
 // Shared editor frame: top bar (back, name, save status, actions) + toolbar helpers + autosave.
 
-import { h, debounce, dropdown, toast, busy, downloadBlob } from '../util.js';
+import { h, debounce, dropdown, toast, busy, downloadBlob, handleStale } from '../util.js';
 import { icon } from '../icons.js';
 
 const META = {
@@ -51,7 +51,7 @@ export function editorFrame(root, record, app, { getData, exports = [], actions 
       await downloadBlob(blob, name);
     } catch (err) {
       console.error(err);
-      toast(`Export failed: ${err.message}`, 'error', 6000);
+      if (!handleStale(err)) toast(`Export failed: ${err.message}`, 'error', 6000);
     } finally { b.close(); }
   };
 
