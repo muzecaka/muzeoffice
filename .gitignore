@@ -4,3 +4,6 @@ dev-dist/
 public/pdfjs/
 *.log
 .DS_Store
+
+.vercel
+.env*
