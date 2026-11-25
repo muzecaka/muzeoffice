@@ -1,6 +1,6 @@
 {
   "rewrites": [
-    { "source": "/share-target", "destination": "/share-retry.html" }
+    { "source": "/share-target", "destination": "/api/share-target" }
   ],
   "headers": [
     {
