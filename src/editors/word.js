@@ -2,7 +2,7 @@
 
 import { h, $$, readAs, extOf, pickFiles, blobToDataURL, modal, promptText, toast, dropdown, escapeHtml, sanitizeFileName } from '../util.js';
 import { icon } from '../icons.js';
-import { editorFrame, tbBtn, tbSep, tbSelect, tbColor, tbRow, tbField } from './chrome.js';
+import { editorFrame, tbBtn, tbSep, tbSelect, tbColor, tbRow, tbField, nightModeBtn } from './chrome.js';
 import { htmlToIR, mdToHtml } from '../convert/ir.js';
 
 export const create = () => ({ html: '<h1>Untitled document</h1><p>Start typing here…</p>' });
@@ -209,6 +209,7 @@ export async function mount(root, record, app) {
       [tbBtn('zoomIn', 'Zoom in', () => setZoom(zoom + 0.1)), tbBtn('zoomOut', 'Zoom out', () => setZoom(zoom - 0.1))],
       [tbBtn('fit', 'Actual size', () => setZoom(1), { big: true, text: '100%' })],
       [tbBtn('print', 'Print or save as PDF', () => window.print(), { big: true, text: 'Print' })],
+      [nightModeBtn()],
     ] },
   ]);
 

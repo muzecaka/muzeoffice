@@ -22,7 +22,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #0f1117;
     --surface: #171a23;
     --surface-2: #1f2330;
@@ -36,6 +36,28 @@
     color-scheme: dark;
   }
 }
+:root[data-theme="dark"] {
+  --bg: #0f1117;
+  --surface: #171a23;
+  --surface-2: #1f2330;
+  --border: #2a2f3d;
+  --text: #e7e9f0;
+  --muted: #9aa3b5;
+  --accent: #818cf8;
+  --accent-soft: #23264a;
+  --canvas: #0b0d12;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 4px 16px rgba(0, 0, 0, .3);
+  color-scheme: dark;
+}
+
+/* Night mode for pages: invert lightness but keep colours' hue (like WPS). Display only. */
+:root[data-pages="dark"] .page,
+:root[data-pages="dark"] .pdf-page,
+:root[data-pages="dark"] .pdf-thumb canvas,
+:root[data-pages="dark"] .grid-scroll { filter: invert(.9) hue-rotate(180deg); }
+:root[data-pages="dark"] .page img { filter: invert(1) hue-rotate(180deg); }
+:root[data-pages="dark"] .page { box-shadow: 0 2px 14px rgba(0, 0, 0, .5); }
+:root[data-pages="dark"] .save-status.attention { color: #fcd34d; background: #3b2f12; }
 
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
@@ -211,7 +233,20 @@ dialog.modal::backdrop { background: rgba(15, 17, 23, .5); }
 }
 .doc-name:hover { border-color: var(--border); }
 .doc-name:focus { border-color: var(--accent); outline: none; background: var(--surface); }
-.save-status { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.save-status { color: var(--muted); font-size: 12px; white-space: nowrap; border: 0; background: transparent; display: inline-flex; align-items: center; gap: 5px; padding: 4px 6px; border-radius: 6px; }
+.save-status.attention { color: #b45309; background: #fef3c7; cursor: pointer; }
+.cloud-mark { color: var(--muted); }
+.drive-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; box-shadow: var(--shadow); margin: 0 0 6px; }
+.drive-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.drive-logo { width: 42px; height: 42px; border-radius: 10px; display: grid; place-items: center; color: #fff; background: linear-gradient(135deg, #1a73e8, #34a853); flex: none; }
+.drive-text { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 2px; }
+.drive-text span { color: var(--muted); font-size: 13px; }
+.drive-files { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px; margin-top: 12px; }
+.drive-file { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); text-align: left; min-width: 0; }
+.drive-file:hover { border-color: var(--accent); }
+.drive-file .kicon { width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: #fff; flex: none; }
+.drive-file .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drive-file .date { color: var(--muted); font-size: 12px; }
 .topbar .spacer { flex: 1; }
 .toolbar {
   display: flex; align-items: center; gap: 2px; padding: 5px 8px; background: var(--surface); border-bottom: 1px solid var(--border);
@@ -391,7 +426,8 @@ dialog.modal::backdrop { background: rgba(15, 17, 23, .5); }
 @media print {
   @page { margin: 0; }
   body { background: #fff; }
-  .topbar, .toolbar, .word-stats, #toasts { display: none !important; }
+  .topbar, .toolbar, .ribbon, .word-stats, #toasts, .menu { display: none !important; }
+  .page, .page img { filter: none !important; }
   .editor { display: block; height: auto; overflow: visible; }
   .editor-body { overflow: visible; }
   .doc-scroll { position: static; overflow: visible; padding: 0; background: #fff; }

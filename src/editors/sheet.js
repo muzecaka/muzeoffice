@@ -2,7 +2,7 @@
 
 import { h, toast, dropdown, promptText, confirmBox, modal, sanitizeFileName, clamp } from '../util.js';
 import { icon } from '../icons.js';
-import { editorFrame, tbBtn, tbSep, tbSelect, tbColor, tbRow, tbField } from './chrome.js';
+import { editorFrame, tbBtn, tbSep, tbSelect, tbColor, tbRow, tbField, nightModeBtn } from './chrome.js';
 import { evaluate, parseLiteral, formatValue, isErr, FErr, addr, parseAddr, colName, colIndex, shiftFormula, FORMATS, dateToSerial, fmtGeneral } from './formula.js';
 
 const ROWH = 24;
@@ -992,6 +992,7 @@ export async function mount(root, record, app) {
       [tbBtn('eraser', 'Clear contents', clearSelection), tbBtn('eraser', 'Clear formatting', clearFormats)],
       [tbBtn('trash', 'Delete rows', delRows), tbBtn('trash', 'Delete columns', delCols)],
     ] },
+    { name: 'View', groups: [[nightModeBtn()]] },
   ]);
   function tbText(label, title, onclick, style) {
     const b = h('button', { class: 'tb', title, 'aria-label': title, type: 'button', style }, label);

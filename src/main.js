@@ -1,9 +1,12 @@
 import './styles.css';
+import { themeMenuItems, isDark } from './theme.js';
 import { Workbox } from 'workbox-window';
 import { h, $, uid, toast, busy, modal, pickFiles, fileKind, baseName, extOf, ACCEPT, formatDate, dropdown, promptText, confirmBox, downloadBlob, escapeHtml, isChunkError, handleStale } from './util.js';
 import { icon } from './icons.js';
 import { saveRecord, getRecord, deleteRecord, listRecords, requestPersistence, savePendingFile, takePendingFile } from './storage.js';
 import { TEMPLATES } from './templates.js';
+import * as drive from './drive.js';
+import { initSync, recordChanged, openDriveFile, offerInitialUpload } from './sync.js';
 
 const app = document.getElementById('app');
 let current = null; // active view { destroy?, flush? }
@@ -87,7 +90,9 @@ async function openEditor(id) {
 }
 
 export const appApi = {
-  save: (record) => saveRecord(record),
+  save: (record) => { recordChanged(record); return saveRecord(record); },
+  newFile: (kind) => newFile(kind),
+  async pickAndOpen() { const [f] = await pickFiles({}); if (f) openFile(f); },
   home: () => { location.hash = '#/'; },
   openFile,
   openRecord: (rec) => { location.hash = `#/edit/${rec.id}`; },
@@ -215,6 +220,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
 
 async function renderHome() {
   document.title = 'MuzeOffice';
+  const driveSection = driveCard();
   const recentBox = h('div', { class: 'recent' });
   const fileInputDrop = async (files) => {
     if (!files.length) return;
@@ -229,6 +235,10 @@ async function renderHome() {
   }, h('div', { html: icon('upload', 34) }), h('strong', {}, 'Open or drop a file'), h('span', {}, 'PDF, Word, Excel, CSV, PowerPoint, text, Markdown or images'));
   wireDrop(dz, fileInputDrop);
 
+  const themeBtn = h('button', { class: 'icon-btn', title: 'Appearance: light or dark', 'aria-label': 'Appearance', html: icon(isDark() ? 'moon' : 'sun', 20) });
+  themeBtn.addEventListener('click', () => dropdown(themeBtn, themeMenuItems(icon)));
+  const onTheme = () => { themeBtn.innerHTML = icon(isDark() ? 'moon' : 'sun', 20); };
+  window.addEventListener('muze:theme', onTheme);
   const installBtn = h('button', { id: 'install-btn', class: 'btn', hidden: !installPrompt, onclick: async () => { if (!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice; installPrompt = null; installBtn.hidden = true; } }, h('span', { html: icon('download') }), h('span', { class: 'btn-text' }, 'Install app'));
 
   const tile = (kind, title, desc, onclick, cls = KIND_META[kind]?.cls, ic = KIND_META[kind]?.icon) =>
@@ -239,6 +249,7 @@ async function renderHome() {
       h('div', { class: 'logo' }, h('img', { src: `${import.meta.env.BASE_URL}icon.svg`, alt: '' }), 'MuzeOffice'),
       h('div', { class: 'spacer' }),
       installBtn,
+      themeBtn,
       h('button', { class: 'btn', 'aria-label': 'Convert', onclick: () => { location.hash = '#/convert'; } }, h('span', { html: icon('convert') }), h('span', { class: 'btn-text' }, 'Convert')),
     ),
     h('section', { class: 'hero' },
@@ -253,6 +264,7 @@ async function renderHome() {
       ),
       dz,
     ),
+    driveSection.el,
     h('div', { class: 'section-title' }, 'Create'),
     h('div', { class: 'tiles' },
       tile('doc', 'Document', 'Write letters, reports and notes. Opens and saves Word.', () => newFile('doc')),
@@ -290,19 +302,24 @@ async function renderHome() {
           { label: 'Rename', icon: icon('text', 16), action: async () => { const n = await promptText('Rename', 'Name', r.name); if (n) { const rec = await getRecord(r.id); rec.name = n.trim() || rec.name; await saveRecord(rec); refresh(); } } },
           { label: 'Duplicate', icon: icon('copy', 16), action: async () => { const rec = await getRecord(r.id); await saveRecord({ ...rec, id: uid(), name: `${rec.name} (copy)` }); refresh(); } },
           '-',
-          { label: 'Delete', icon: icon('trash', 16), action: async () => { if (await confirmBox('Delete file?', `"${r.name}" will be permanently removed from this device.`, 'Delete', true)) { await deleteRecord(r.id); refresh(); } } },
+          { label: 'Delete', icon: icon('trash', 16), action: async () => { if (await confirmBox('Delete file?', r.drive ? `"${r.name}" will be removed from this device. The copy in your Google Drive is kept.` : `"${r.name}" will be permanently removed from this device.`, 'Delete', true)) { await deleteRecord(r.id); refresh(); } } },
         ]);
       });
       recentBox.append(h('div', { class: 'recent-row', onclick: () => { location.hash = `#/edit/${r.id}`; } },
         h('div', { class: `kicon ${meta.cls}`, html: icon(meta.icon, 16) }),
         h('div', { class: 'name' }, r.name),
+        r.drive ? h('span', { class: 'cloud-mark', title: r.sync?.dirty ? 'Changes waiting to upload to Google Drive' : 'Saved in Google Drive', html: icon(r.sync?.dirty ? 'cloudOff' : 'cloud', 16) }) : null,
         h('div', { class: 'date' }, formatDate(r.updated)),
         more,
       ));
     }
   }
   await refresh();
-  return {};
+  // Keep the home screen current while files upload to Drive.
+  let syncT;
+  const onSync = (e) => { if (e.detail?.state !== 'synced') return; clearTimeout(syncT); syncT = setTimeout(() => { refresh(); driveSection.reload(); }, 800); };
+  window.addEventListener('muze:sync', onSync);
+  return { destroy: () => { driveSection.destroy(); window.removeEventListener('muze:sync', onSync); window.removeEventListener('muze:theme', onTheme); clearTimeout(syncT); } };
 }
 
 async function downloadRecord(id) {
@@ -433,8 +450,91 @@ async function renderConverter() {
   return {};
 }
 
+
+// ---------------- Google Drive card ----------------
+
+async function connectDrive() {
+  const b = busy('Connecting to Google Drive…');
+  try {
+    await drive.connect();
+    b.update('Preparing your MuzeOffice folder…');
+    await drive.ensureFolder();
+    b.close();
+    toast('Google Drive connected', 'success');
+    await offerInitialUpload();
+  } catch (err) {
+    console.error(err);
+    toast(err.message || 'Could not connect to Google Drive', 'error', 6000);
+  } finally { b.close(); }
+}
+
+const MIME_KIND = (f) => {
+  const m = f.mimeType || '';
+  if (m.includes('pdf')) return 'pdf';
+  if (m.includes('spreadsheet') || m.includes('excel') || m.includes('csv')) return 'sheet';
+  if (m.includes('presentation')) return 'slides';
+  if (m.startsWith('image/')) return 'image';
+  return 'doc';
+};
+
+function driveCard() {
+  const el = h('section', { class: 'drive-card', hidden: !drive.state().configured });
+  let files = null;
+  async function render() {
+    const st = drive.state();
+    el.hidden = !st.configured;
+    if (!st.configured) return;
+    const head = h('div', { class: 'drive-head' }, h('div', { class: 'drive-logo', html: icon('cloud', 22) }));
+    el.replaceChildren(head);
+    if (!st.linked) {
+      head.append(
+        h('div', { class: 'drive-text' }, h('strong', {}, 'Save your files to Google Drive'), h('span', {}, 'Open and edit them on any phone or computer. Files are kept in a "MuzeOffice" folder in your own Drive.')),
+        h('button', { class: 'btn btn-primary', onclick: connectDrive }, 'Connect Google Drive'));
+      return;
+    }
+    const who = st.user?.email || 'Google Drive';
+    if (!st.connected) {
+      head.append(
+        h('div', { class: 'drive-text' }, h('strong', {}, 'Google Drive'), h('span', {}, `${who} · tap Reconnect to sync your latest changes`)),
+        h('button', { class: 'btn btn-primary', onclick: connectDrive }, 'Reconnect'),
+        h('button', { class: 'btn', onclick: () => disconnectDrive() }, 'Disconnect'));
+      return;
+    }
+    head.append(
+      h('div', { class: 'drive-text' }, h('strong', {}, 'Google Drive'), h('span', {}, `${who} · your files save to Drive automatically`)),
+      h('button', { class: 'btn btn-primary', onclick: async () => { try { for (const f of await drive.pick()) await openDriveFile(f); } catch (e) { toast(e.message, 'error'); } } }, h('span', { html: icon('open', 16) }), h('span', { class: 'btn-text' }, 'Open from Drive')),
+      h('button', { class: 'icon-btn', title: 'Refresh', 'aria-label': 'Refresh', html: icon('refresh', 18), onclick: () => { files = null; render(); } }),
+      h('button', { class: 'btn', onclick: () => disconnectDrive() }, 'Disconnect'));
+    const list = h('div', { class: 'drive-files' }, h('div', { class: 'muted', style: { padding: '10px 4px' } }, 'Loading your Drive files…'));
+    el.append(list);
+    try {
+      files ||= await drive.listFiles();
+      list.replaceChildren();
+      if (!files.length) { list.append(h('div', { class: 'muted', style: { padding: '10px 4px' } }, 'No MuzeOffice files in your Drive yet. Create or open a file and it will be saved there.')); return; }
+      for (const f of files.slice(0, 12)) {
+        const k = MIME_KIND(f);
+        const meta = KIND_META[k] || { icon: 'image', cls: 'k-image' };
+        list.append(h('button', { class: 'drive-file', onclick: () => openDriveFile(f) },
+          h('div', { class: `kicon ${meta.cls}`, html: icon(meta.icon, 15) }),
+          h('span', { class: 'name' }, f.name),
+          h('span', { class: 'date' }, formatDate(new Date(f.modifiedTime).getTime()))));
+      }
+    } catch (err) {
+      list.replaceChildren(h('div', { class: 'muted', style: { padding: '10px 4px' } }, err instanceof drive.DriveAuthError ? 'Session expired. Tap Reconnect.' : `Could not load Drive files: ${err.message}`));
+    }
+  }
+  async function disconnectDrive() {
+    if (!(await confirmBox('Disconnect Google Drive?', 'MuzeOffice will stop saving to Drive on this device. Your files stay in your Drive and on this device.', 'Disconnect'))) return;
+    await drive.disconnect();
+  }
+  const off = drive.onChange(() => { files = null; render(); });
+  render();
+  return { el, destroy: off, reload: () => { files = null; render(); } };
+}
+
 // ---------------- boot ----------------
 
+initSync({ loadEditor, openFile, navigate: (id) => { location.hash = `#/edit/${id}`; } });
 window.addEventListener('hashchange', route);
 route();
 requestPersistence();

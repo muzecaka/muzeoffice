@@ -3,7 +3,7 @@
 
 import { h, uid, readAs, pickFiles, blobToDataURL, loadImage, dataURLToBytes, dropdown, modal, toast, busy, sanitizeFileName, clamp, debounce, promptText, downloadBlob, confirmBox } from '../util.js';
 import { icon } from '../icons.js';
-import { editorFrame, tbBtn, tbSep, tbSelect, tbColor, tbRow, tbField } from './chrome.js';
+import { editorFrame, tbBtn, tbSep, tbSelect, tbColor, tbRow, tbField, nightModeBtn } from './chrome.js';
 
 export const create = () => { throw new Error('Open a PDF to edit it'); };
 
@@ -316,6 +316,7 @@ export async function mount(root, record, app) {
   function setZoom(z) {
     zoom = clamp(z, 0.25, 4);
     zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
+    for (const l of zoomLabels || []) l.textContent = zoomLabel.textContent;
     const keep = current;
     buildPages();
     requestAnimationFrame(() => pageEls.get(data.pages[keep]?.id)?.el.scrollIntoView({ block: 'start' }));
@@ -833,7 +834,12 @@ export async function mount(root, record, app) {
   const tl = (key, opts) => toolBtn(key, T[key][0], T[key][1], opts);
   const convertTo = (ext, label) => () => frame.runExport(convertExport(ext, label));
   const movePage = (d) => { const i = current; const j = i + d; if (j < 0 || j >= data.pages.length) return; const [pg] = data.pages.splice(i, 1); data.pages.splice(j, 0, pg); current = j; changed(true); };
-  const zoomGroup = () => [tbRow(tbBtn('zoomOut', 'Zoom out', () => setZoom(zoom / 1.2), { noLabel: true }), zoomLabel, tbBtn('zoomIn', 'Zoom in', () => setZoom(zoom * 1.2), { noLabel: true })), tbBtn('fit', 'Fit width', () => setZoom(fitWidth()))];
+  const zoomLabels = [];
+  const zoomGroup = () => {
+    const lbl = zoomLabel.cloneNode(true);
+    zoomLabels.push(lbl);
+    return [tbRow(tbBtn('zoomOut', 'Zoom out', () => setZoom(zoom / 1.2), { noLabel: true }), lbl, tbBtn('zoomIn', 'Zoom in', () => setZoom(zoom * 1.2), { noLabel: true })), tbBtn('fit', 'Fit width', () => setZoom(fitWidth()))];
+  };
 
   frame.ribbon([
     { name: 'Home', groups: [
@@ -883,6 +889,7 @@ export async function mount(root, record, app) {
     { name: 'View', groups: [
       zoomGroup(),
       [tbBtn('fit', 'Actual size', () => setZoom(1), { big: true, text: '100%' })],
+      [nightModeBtn()],
     ] },
   ]);
   formBtn.classList.add('tb-big');

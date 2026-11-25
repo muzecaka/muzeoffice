@@ -9,6 +9,15 @@
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon-180x180.png" />
     <title>MuzeOffice</title>
+    <script>
+      // Apply the saved appearance before first paint (no white flash in dark mode).
+      try {
+        var t = localStorage.getItem('muze-theme') || 'system';
+        var dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+        if (t !== 'system') document.documentElement.dataset.theme = t;
+        document.documentElement.dataset.pages = dark && localStorage.getItem('muze-dark-pages') !== 'off' ? 'dark' : 'light';
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="app"></div>

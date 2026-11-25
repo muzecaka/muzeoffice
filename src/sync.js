@@ -1,0 +1,198 @@
+// Keeps local files in step with Google Drive.
+//
+// - Every local save marks the file "dirty" and schedules an upload a few seconds later.
+// - Files are stored in Drive as real Office/PDF files (.docx .xlsx .pptx .pdf) in a "MuzeOffice" folder.
+// - Offline or signed-out changes stay queued and upload when Drive is available again.
+// - If the Drive copy changed on another device since our last sync, we never overwrite it:
+//   this device's version is saved alongside it as a "conflict copy".
+
+import * as drive from './drive.js';
+import { getRecord, saveRecord, listRecords } from './storage.js';
+import { toast, MIME, sanitizeFileName, fileKind, extOf, baseName, modal, busy } from './util.js';
+
+export const SAVE_EXT = { doc: 'docx', sheet: 'xlsx', slides: 'pptx', pdf: 'pdf' };
+
+let deps = null; // { loadEditor, openFile, navigate }
+export function initSync(d) {
+  deps = d;
+  window.addEventListener('online', () => syncAll());
+  drive.onChange((st) => { if (st.connected) syncAll(); });
+  drive.warmUp();
+}
+
+// ---------- status ----------
+const status = new Map();
+export const statusOf = (id) => status.get(id);
+function setStatus(id, state, extra = {}) {
+  status.set(id, state);
+  window.dispatchEvent(new CustomEvent('muze:sync', { detail: { id, state, ...extra } }));
+}
+
+/** What the editor should show for a file that was just saved locally. */
+export function idleState() {
+  const st = drive.state();
+  if (!st.configured || !st.linked) return 'local';
+  if (!navigator.onLine) return 'offline';
+  return st.connected ? 'pending' : 'needs-auth';
+}
+
+// ---------- scheduling ----------
+const timers = new Map();
+const running = new Map();
+
+/** Called after every local save of a record (the live object from the editor). */
+export function recordChanged(record) {
+  record.sync = { ...(record.sync || {}), dirty: true };
+  const st = drive.state();
+  if (!st.configured || !st.linked) return;
+  clearTimeout(timers.get(record.id));
+  setStatus(record.id, idleState());
+  timers.set(record.id, setTimeout(() => syncNow(record.id, record), 3000));
+}
+
+export async function syncNow(id, live) {
+  if (running.has(id)) { running.get(id).again = live || true; return; }
+  const job = { again: null };
+  running.set(id, job);
+  try {
+    await syncOnce(id, live);
+  } catch (err) {
+    console.error('Drive sync failed', err);
+    if (err instanceof drive.DriveAuthError) setStatus(id, 'needs-auth');
+    else if (!navigator.onLine) setStatus(id, 'offline');
+    else setStatus(id, 'error', { message: err.message });
+  } finally {
+    running.delete(id);
+    if (job.again) syncNow(id, job.again === true ? undefined : job.again);
+  }
+}
+
+async function syncOnce(id, live) {
+  const st = drive.state();
+  if (!st.configured || !st.linked) return;
+  if (!navigator.onLine) { setStatus(id, 'offline'); return; }
+  if (!st.connected) { setStatus(id, 'needs-auth'); return; }
+  const rec = live || await getRecord(id);
+  if (!rec || !rec.sync?.dirty) { if (rec?.drive) setStatus(id, 'synced'); return; }
+
+  setStatus(id, 'syncing');
+  const version = rec.updated;
+  const ext = SAVE_EXT[rec.kind];
+  const mod = await deps.loadEditor(rec.kind);
+  const { blob } = await mod.download(rec);
+  const mimeType = MIME[ext];
+  const name = `${sanitizeFileName(rec.name)}.${ext}`;
+
+  let link = rec.drive;
+  let conflict = false;
+  if (link?.id) {
+    try {
+      const meta = await drive.getMeta(link.id);
+      if (meta.trashed) link = null;
+      else if (link.modifiedTime && meta.modifiedTime !== link.modifiedTime) conflict = true;
+    } catch (err) {
+      if (err.status === 404) link = null; else throw err;
+    }
+  }
+
+  let res;
+  if (link?.id && !conflict) {
+    res = await drive.upload({ id: link.id, name, blob, mimeType });
+  } else {
+    const folder = await drive.ensureFolder();
+    const stamp = new Date().toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(/[/:]/g, '-');
+    const fname = conflict ? `${sanitizeFileName(rec.name)} (this device ${stamp}).${ext}` : name;
+    res = await drive.upload({ name: fname, blob, mimeType, parents: [folder] });
+    if (conflict) {
+      rec.name = baseName(fname);
+      toast(`"${link.name || name}" was changed on another device, so this version was saved separately as "${fname}".`, 'info', 9000);
+    }
+  }
+  rec.drive = { id: res.id, name: res.name, modifiedTime: res.modifiedTime };
+  if (rec.updated === version) rec.sync = { dirty: false, syncedAt: Date.now() };
+  await saveRecord(rec, { touch: false });
+  setStatus(id, rec.sync.dirty ? 'pending' : 'synced', { renamed: conflict ? rec.name : undefined });
+  if (rec.sync.dirty) recordChanged(rec);
+}
+
+/** Uploads every file with unsynced changes (after reconnecting or coming back online). */
+let syncingAll = false;
+export async function syncAll() {
+  if (syncingAll || !drive.isConnected() || !navigator.onLine) return;
+  syncingAll = true;
+  try {
+    for (const r of await listRecords()) if (r.sync?.dirty) await syncNow(r.id);
+  } finally { syncingAll = false; }
+}
+
+/** First connection: offer to upload files that only exist on this device. */
+export async function offerInitialUpload() {
+  const local = (await listRecords()).filter((r) => !r.drive);
+  if (!local.length) return;
+  const ok = await modal({
+    title: 'Save your files to Google Drive?',
+    body: `You have ${local.length} file${local.length > 1 ? 's' : ''} on this device. Upload ${local.length > 1 ? 'them' : 'it'} to the MuzeOffice folder in your Google Drive so you can open ${local.length > 1 ? 'them' : 'it'} anywhere?`,
+    actions: [{ label: 'Not now', value: false }, { label: 'Upload', primary: true, value: true }],
+  });
+  if (!ok) return;
+  for (const r of local) {
+    const full = await getRecord(r.id);
+    full.sync = { dirty: true };
+    await saveRecord(full, { touch: false });
+  }
+  toast(`Uploading ${local.length} file(s) to Google Drive…`);
+  await syncAll();
+  toast('Your files are in Google Drive', 'success');
+}
+
+// ---------- opening from Drive ----------
+
+/** Opens a Drive file, reusing (and refreshing) the local copy when one exists. */
+export async function openDriveFile(meta) {
+  const local = (await listRecords()).find((r) => r.drive?.id === meta.id);
+  const b = busy(`Opening ${meta.name}…`);
+  try {
+    if (!meta.modifiedTime) Object.assign(meta, await drive.getMeta(meta.id));
+    if (local) {
+      if (local.drive.modifiedTime === meta.modifiedTime) { deps.navigate(local.id); return; }
+      const full = await getRecord(local.id);
+      if (full.sync?.dirty) {
+        b.close();
+        const choice = await modal({
+          title: 'Two different versions',
+          body: `"${meta.name}" was changed in Google Drive, and this device also has changes that haven't been uploaded. Which version do you want to open?`,
+          actions: [{ label: 'This device', value: 'local' }, { label: 'Google Drive', primary: true, value: 'drive' }],
+        });
+        if (choice === 'local') { deps.navigate(local.id); return; }
+        if (choice !== 'drive') return;
+      }
+      const file = await drive.download(meta);
+      const mod = await deps.loadEditor(full.kind);
+      full.data = await mod.importFile(file);
+      full.drive = { id: meta.id, name: meta.name, modifiedTime: meta.modifiedTime };
+      full.sync = { dirty: false, syncedAt: Date.now() };
+      await saveRecord(full);
+      deps.navigate(full.id);
+      return;
+    }
+    const file = await drive.download(meta);
+    const kind = fileKind(file.name);
+    if (!kind) throw new Error(`MuzeOffice can't open .${extOf(file.name) || '?'} files`);
+    if (kind === 'image') { b.close(); await deps.openFile(file); return; }
+    const mod = await deps.loadEditor(kind);
+    const data = await mod.importFile(file);
+    // Only link when saving back keeps the same format (e.g. .docx stays .docx).
+    const linkable = !drive.GOOGLE_NATIVE[meta.mimeType] && extOf(file.name) === SAVE_EXT[kind];
+    const rec = { id: crypto.randomUUID?.() || String(Date.now()), name: baseName(file.name), kind, data };
+    if (linkable) rec.drive = { id: meta.id, name: meta.name, modifiedTime: meta.modifiedTime };
+    rec.sync = { dirty: !linkable };
+    await saveRecord(rec);
+    deps.navigate(rec.id);
+    if (linkable && kind !== 'pdf') toast('Your edits will save back to this file in Google Drive. Earlier versions stay in Drive\'s version history.', 'info', 7000);
+    else if (!linkable) toast(`Opened a copy. Your edits will be saved to Drive as "${rec.name}.${SAVE_EXT[kind]}".`, 'info', 7000);
+  } catch (err) {
+    console.error(err);
+    if (err instanceof drive.DriveAuthError) toast('Please reconnect Google Drive and try again', 'error');
+    else toast(`Could not open ${meta.name}: ${err.message}`, 'error', 6000);
+  } finally { b.close(); }
+}

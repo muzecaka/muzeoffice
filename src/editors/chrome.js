@@ -2,6 +2,9 @@
 
 import { h, debounce, dropdown, toast, busy, downloadBlob, handleStale, modal, MIME } from '../util.js';
 import { icon } from '../icons.js';
+import { idleState, syncNow } from '../sync.js';
+import * as drive from '../drive.js';
+import { themeMenuItems, toggleDarkPages, isDark, getDarkPages } from '../theme.js';
 
 const META = {
   doc: { icon: 'doc', cls: 'k-doc' },
@@ -18,7 +21,7 @@ const META = {
 export function editorFrame(root, record, app, { getData, exports = [], actions = [], onRename, fileItems = [] } = {}) {
   const meta = META[record.kind];
   root.style.setProperty('--app', `var(--${record.kind})`);
-  const status = h('span', { class: 'save-status' }, 'All changes saved');
+  const status = h('button', { class: 'save-status', type: 'button', title: 'Save status' }, 'All changes saved');
   const nameInput = h('input', { class: 'doc-name', value: record.name, 'aria-label': 'File name', spellcheck: false });
   nameInput.addEventListener('change', () => {
     record.name = nameInput.value.trim() || 'Untitled';
@@ -35,7 +38,7 @@ export function editorFrame(root, record, app, { getData, exports = [], actions 
       record.data = await getData();
       await app.save(record);
       dirty = false;
-      status.textContent = 'All changes saved';
+      showSync(idleState());
     } catch (err) {
       console.error(err);
       status.textContent = 'Save failed';
@@ -44,6 +47,32 @@ export function editorFrame(root, record, app, { getData, exports = [], actions 
   }, 700);
 
   const changed = () => { dirty = true; status.textContent = 'Saving…'; persist(); };
+
+  // ---- Google Drive sync status ----
+  const SYNC_TEXT = {
+    local: ['All changes saved', null],
+    pending: ['Saved · uploading to Drive soon', 'cloud'],
+    syncing: ['Saving to Google Drive…', 'cloud'],
+    synced: ['Saved to Google Drive', 'cloud'],
+    offline: ['Saved on this device · offline', 'cloudOff'],
+    'needs-auth': ['Saved on this device · Reconnect Drive', 'cloudOff'],
+    error: ['Saved on this device · Drive sync failed (retry)', 'cloudOff'],
+  };
+  let syncState = 'local';
+  function showSync(state) {
+    syncState = state;
+    const [text, ic] = SYNC_TEXT[state] || SYNC_TEXT.local;
+    status.innerHTML = ic ? icon(ic, 14) : '';
+    status.append(text);
+    status.classList.toggle('attention', state === 'needs-auth' || state === 'error');
+  }
+  status.addEventListener('click', async () => {
+    if (syncState === 'needs-auth') { try { await drive.connect(); await persist.flush(); syncNow(record.id, record); } catch (e) { toast(e.message, 'error'); } }
+    else if (syncState === 'error' || syncState === 'offline' || syncState === 'pending') syncNow(record.id, record);
+  });
+  const onSync = (e) => { if (e.detail?.id !== record.id) return; showSync(e.detail.state); if (e.detail.renamed) { nameInput.value = e.detail.renamed; } };
+  window.addEventListener('muze:sync', onSync);
+  if (record.drive) showSync(record.sync?.dirty ? idleState() : (drive.state().linked ? 'synced' : 'local'));
 
   const runExport = async (ex) => {
     const b = busy(`Exporting ${ex.label}…`);
@@ -132,6 +161,9 @@ export function editorFrame(root, record, app, { getData, exports = [], actions 
     ...(fileItems.length ? ['-', ...fileItems] : []),
     '-',
     { label: 'Rename', icon: icon('text', 16), action: () => { nameInput.focus(); nameInput.select(); } },
+    '-',
+    ...themeMenuItems(icon),
+    '-',
     { label: 'Reload app (get latest version)', icon: icon('refresh', 16), action: async () => { await persist.flush(); window.dispatchEvent(new CustomEvent('muze:reload')); } },
   ];
 
@@ -177,7 +209,7 @@ export function editorFrame(root, record, app, { getData, exports = [], actions 
   return {
     topbar, toolbar, body, changed, status, ribbon,
     flush: () => (dirty ? persist.flush() : undefined),
-    destroy: () => { window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('muze:update-ready', onUpdateReady); if (dirty) persist.flush(); },
+    destroy: () => { window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('muze:update-ready', onUpdateReady); window.removeEventListener('muze:sync', onSync); if (dirty) persist.flush(); },
     runExport,
   };
 }
@@ -233,3 +265,12 @@ export function tbField(caption, control) {
 
 /** Lays several controls side by side inside one row of a ribbon group. */
 export const tbRow = (...items) => h('div', { class: 'rgroup-row' }, items);
+
+/** "Night mode" ribbon button: dark pages (switches the app to dark if needed). */
+export function nightModeBtn() {
+  const b = tbBtn('moon', 'Night mode: dark pages', () => toggleDarkPages(), { big: true, text: 'Night Mode' });
+  const sync = () => b.classList.toggle('on', isDark() && getDarkPages());
+  sync();
+  window.addEventListener('muze:theme', sync);
+  return b;
+}
