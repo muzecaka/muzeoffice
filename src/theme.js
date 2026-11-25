@@ -17,7 +17,7 @@ export function applyTheme() {
   const t = getTheme();
   if (t === 'system') delete root.dataset.theme; else root.dataset.theme = t;
   root.dataset.pages = isDark() && getDarkPages() ? 'dark' : 'light';
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', isDark() ? '#171a23' : '#4f46e5');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', isDark() ? '#171a23' : '#011d8f');
   window.dispatchEvent(new CustomEvent('muze:theme'));
 }
 

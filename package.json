@@ -5,8 +5,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "generate-icons": "pwa-assets-generator --preset minimal-2023 public/icon.svg",
-    "postinstall": "node scripts/copy-pdfjs-assets.js"
+    "postinstall": "node scripts/copy-pdfjs-assets.js",
+    "icons": "node scripts/make-icons.mjs"
   },
   "license": "MIT",
   "description": "MuzeOffice – free offline office suite PWA",

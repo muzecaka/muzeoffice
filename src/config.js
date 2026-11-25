@@ -6,10 +6,10 @@
 // Environment variables (VITE_GOOGLE_*) override the values below.
 
 export const GOOGLE = {
-  clientId: import.meta.env.VITE_GOOGLE_CLIENT_ID || '',
-  apiKey: import.meta.env.VITE_GOOGLE_API_KEY || '',
+  clientId: import.meta.env.VITE_GOOGLE_CLIENT_ID || '512757576185-3u496eea00lma8p939virhtildehrhe3.apps.googleusercontent.com',
+  apiKey: import.meta.env.VITE_GOOGLE_API_KEY || 'AIzaSyCBnF8dRDTGPQ0CygBxnnYG-72BnNA2qEc',
   // Google Cloud *project number* (digits). Lets the file picker grant access to picked files.
-  appId: import.meta.env.VITE_GOOGLE_APP_ID || '',
+  appId: import.meta.env.VITE_GOOGLE_APP_ID || '512757576185',
 };
 
 export const driveConfigured = () => !!(GOOGLE.clientId && GOOGLE.apiKey);

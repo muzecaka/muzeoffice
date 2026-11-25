@@ -246,7 +246,7 @@ async function renderHome() {
 
   const view = h('div', { class: 'home' },
     h('header', { class: 'home-header' },
-      h('div', { class: 'logo' }, h('img', { src: `${import.meta.env.BASE_URL}icon.svg`, alt: '' }), 'MuzeOffice'),
+      h('div', { class: 'logo' }, h('img', { src: `${import.meta.env.BASE_URL}logo-160.png`, alt: 'MuzeOffice logo' }), 'MuzeOffice'),
       h('div', { class: 'spacer' }),
       installBtn,
       themeBtn,
@@ -283,7 +283,8 @@ async function renderHome() {
     ),
     h('div', { class: 'section-title' }, h('span', {}, 'Recent files'), h('span', { class: 'muted', style: { fontWeight: 400, fontSize: '12px' } }, 'Saved automatically in this browser')),
     recentBox,
-    h('p', { class: 'footer-note' }, 'MuzeOffice is a free, installable web app. Use your browser\'s "Install" option to add it to your desktop or home screen.'),
+    h('p', { class: 'footer-note' }, 'MuzeOffice is a free, installable web app. Use your browser\'s "Install" option to add it to your desktop or home screen.',
+      h('br'), h('a', { href: `${import.meta.env.BASE_URL}privacy.html` }, 'Privacy Policy'), ' · ', h('a', { href: `${import.meta.env.BASE_URL}terms.html` }, 'Terms of Service')),
   );
   app.append(view);
 

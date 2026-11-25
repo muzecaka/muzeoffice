@@ -149,7 +149,7 @@ dialog.modal::backdrop { background: rgba(15, 17, 23, .5); }
 .home { max-width: 1120px; margin: 0 auto; padding: 20px 16px 60px; }
 .home-header { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
 .logo { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 20px; }
-.logo img { width: 34px; height: 34px; }
+.logo img { width: 38px; height: 38px; border-radius: 9px; }
 .home-header .spacer { flex: 1; }
 .hero {
   background: linear-gradient(135deg, #4f46e5, #7c3aed); color: #fff; border-radius: 18px; padding: 28px;
