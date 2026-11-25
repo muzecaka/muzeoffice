@@ -1,0 +1,404 @@
+import './styles.css';
+import { registerSW } from 'virtual:pwa-register';
+import { h, $, uid, toast, busy, modal, pickFiles, fileKind, baseName, extOf, ACCEPT, formatDate, dropdown, promptText, confirmBox, downloadBlob, escapeHtml } from './util.js';
+import { icon } from './icons.js';
+import { saveRecord, getRecord, deleteRecord, listRecords, requestPersistence } from './storage.js';
+import { TEMPLATES } from './templates.js';
+
+const app = document.getElementById('app');
+let current = null; // active view { destroy?, flush? }
+
+export const KIND_META = {
+  doc: { label: 'Document', icon: 'doc', cls: 'k-doc' },
+  sheet: { label: 'Spreadsheet', icon: 'sheet', cls: 'k-sheet' },
+  slides: { label: 'Presentation', icon: 'slides', cls: 'k-slides' },
+  pdf: { label: 'PDF', icon: 'pdf', cls: 'k-pdf' },
+};
+
+const loaders = {
+  doc: () => import('./editors/word.js'),
+  sheet: () => import('./editors/sheet.js'),
+  slides: () => import('./editors/slides.js'),
+  pdf: () => import('./editors/pdf.js'),
+};
+export const loadEditor = (kind) => loaders[kind]();
+
+// ---------------- routing ----------------
+
+async function route() {
+  try { await current?.flush?.(); } catch { /* ignore */ }
+  current?.destroy?.();
+  current = null;
+  const hash = location.hash.replace(/^#\/?/, '');
+  const [view, id] = hash.split('/');
+  app.replaceChildren();
+  try {
+    if (view === 'edit' && id) await openEditor(id);
+    else if (view === 'convert') current = await renderConverter();
+    else current = await renderHome();
+  } catch (err) {
+    console.error(err);
+    toast(err.message || 'Something went wrong', 'error', 5000);
+    if (view) location.hash = '#/';
+  }
+}
+
+async function openEditor(id) {
+  const record = await getRecord(id);
+  if (!record) { toast('That file no longer exists', 'error'); location.hash = '#/'; return; }
+  const mod = await loadEditor(record.kind);
+  const root = h('div', { class: 'editor' });
+  app.append(root);
+  document.title = `${record.name} – MuzeOffice`;
+  current = await mod.mount(root, record, appApi);
+}
+
+export const appApi = {
+  save: (record) => saveRecord(record),
+  home: () => { location.hash = '#/'; },
+  openFile,
+  openRecord: (rec) => { location.hash = `#/edit/${rec.id}`; },
+  async createRecord(kind, name, data) {
+    const rec = { id: uid(), name, kind, data };
+    await saveRecord(rec);
+    return rec;
+  },
+};
+
+// ---------------- opening files ----------------
+
+export async function openFile(file) {
+  let kind = fileKind(file.name);
+  if (!kind) { toast(`Can't open .${extOf(file.name) || 'unknown'} files`, 'error'); return; }
+  const b = busy(`Opening ${file.name}…`);
+  try {
+    let data;
+    if (kind === 'image') {
+      const { convertFiles } = await import('./convert/index.js');
+      const [res] = await convertFiles([file], 'pdf');
+      file = new File([res.blob], `${baseName(file.name)}.pdf`, { type: 'application/pdf' });
+      kind = 'pdf';
+    }
+    const mod = await loadEditor(kind);
+    data = await mod.importFile(file);
+    const rec = await appApi.createRecord(kind, baseName(file.name), data);
+    location.hash = `#/edit/${rec.id}`;
+  } catch (err) {
+    console.error(err);
+    toast(`Could not open ${file.name}: ${err.message}`, 'error', 6000);
+  } finally {
+    b.close();
+  }
+}
+
+async function newFile(kind, templateKey) {
+  const mod = await loadEditor(kind);
+  const tpl = TEMPLATES[kind]?.find((t) => t.key === templateKey);
+  const data = tpl?.data ? await tpl.data() : mod.create();
+  const rec = await appApi.createRecord(kind, tpl?.name && tpl.key !== 'blank' ? tpl.name : `Untitled ${KIND_META[kind].label.toLowerCase()}`, data);
+  location.hash = `#/edit/${rec.id}`;
+}
+
+async function mergePdfs() {
+  const files = await pickFiles({ accept: '.pdf', multiple: true });
+  if (!files.length) return;
+  if (files.length < 2) { toast('Pick two or more PDFs to merge'); return; }
+  const b = busy('Merging PDFs…');
+  try {
+    const { PDFDocument } = await import('pdf-lib');
+    const out = await PDFDocument.create();
+    for (const f of files) {
+      const src = await PDFDocument.load(await f.arrayBuffer(), { ignoreEncryption: true });
+      const pages = await out.copyPages(src, src.getPageIndices());
+      pages.forEach((p) => out.addPage(p));
+    }
+    const bytes = await out.save();
+    const rec = await appApi.createRecord('pdf', 'Merged PDF', { bytes, annotations: {} });
+    location.hash = `#/edit/${rec.id}`;
+  } catch (err) {
+    toast(`Merge failed: ${err.message}`, 'error', 6000);
+  } finally { b.close(); }
+}
+
+async function imagesToPdf() {
+  const files = await pickFiles({ accept: 'image/*', multiple: true });
+  if (!files.length) return;
+  const b = busy('Creating PDF…');
+  try {
+    const { convertFiles } = await import('./convert/index.js');
+    const [res] = await convertFiles(files, 'pdf');
+    const mod = await loadEditor('pdf');
+    const data = await mod.importFile(new File([res.blob], res.name));
+    const rec = await appApi.createRecord('pdf', baseName(res.name), data);
+    location.hash = `#/edit/${rec.id}`;
+  } catch (err) {
+    toast(`Failed: ${err.message}`, 'error', 6000);
+  } finally { b.close(); }
+}
+
+// ---------------- home ----------------
+
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installPrompt = e;
+  const btn = $('#install-btn');
+  if (btn) btn.hidden = false;
+});
+
+async function renderHome() {
+  document.title = 'MuzeOffice';
+  const recentBox = h('div', { class: 'recent' });
+  const fileInputDrop = async (files) => {
+    if (!files.length) return;
+    if (files.length > 1 && files.every((f) => fileKind(f.name) === 'image')) { pendingConvertFiles = files; location.hash = '#/convert'; return; }
+    if (files.length > 1) { pendingConvertFiles = files; location.hash = '#/convert'; toast('Multiple files — choose what to convert them to'); return; }
+    openFile(files[0]);
+  };
+  const dz = h('div', {
+    class: 'dropzone', tabindex: 0, role: 'button',
+    onclick: async () => fileInputDrop(await pickFiles({ multiple: false })),
+    onkeydown: async (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInputDrop(await pickFiles({})); } },
+  }, h('div', { html: icon('upload', 34) }), h('strong', {}, 'Open or drop a file'), h('span', {}, 'PDF, Word, Excel, CSV, PowerPoint, text, Markdown or images'));
+  wireDrop(dz, fileInputDrop);
+
+  const installBtn = h('button', { id: 'install-btn', class: 'btn', hidden: !installPrompt, onclick: async () => { if (!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice; installPrompt = null; installBtn.hidden = true; } }, h('span', { html: icon('download') }), h('span', { class: 'btn-text' }, 'Install app'));
+
+  const tile = (kind, title, desc, onclick, cls = KIND_META[kind]?.cls, ic = KIND_META[kind]?.icon) =>
+    h('button', { class: 'tile', onclick }, h('div', { class: `tile-icon ${cls}`, html: icon(ic, 22) }), h('strong', {}, title), h('span', {}, desc));
+
+  const view = h('div', { class: 'home' },
+    h('header', { class: 'home-header' },
+      h('div', { class: 'logo' }, h('img', { src: `${import.meta.env.BASE_URL}icon.svg`, alt: '' }), 'MuzeOffice'),
+      h('div', { class: 'spacer' }),
+      installBtn,
+      h('button', { class: 'btn', 'aria-label': 'Convert', onclick: () => { location.hash = '#/convert'; } }, h('span', { html: icon('convert') }), h('span', { class: 'btn-text' }, 'Convert')),
+    ),
+    h('section', { class: 'hero' },
+      h('div', {},
+        h('h1', {}, 'Your office suite. Free forever.'),
+        h('p', {}, 'Write documents, build spreadsheets, design presentations, edit PDFs and convert between formats. No accounts, no subscriptions, no uploads. Everything runs on your device, even offline.'),
+        h('div', { class: 'badges' },
+          h('span', { class: 'badge', html: `${icon('gift', 15)} No subscription` }),
+          h('span', { class: 'badge', html: `${icon('shield', 15)} Files stay on your device` }),
+          h('span', { class: 'badge', html: `${icon('wifiOff', 15)} Works offline` }),
+        ),
+      ),
+      dz,
+    ),
+    h('div', { class: 'section-title' }, 'Create'),
+    h('div', { class: 'tiles' },
+      tile('doc', 'Document', 'Write letters, reports and notes. Opens and saves Word.', () => newFile('doc')),
+      tile('sheet', 'Spreadsheet', 'Formulas, sorting, multiple sheets. Opens and saves Excel and CSV.', () => newFile('sheet')),
+      tile('slides', 'Presentation', 'Slides with themes and a present mode. Opens and saves PowerPoint.', () => newFile('slides')),
+      tile('pdf', 'PDF editor', 'Annotate, sign, fill, merge, split, rotate and reorder pages.', async () => { const [f] = await pickFiles({ accept: '.pdf' }); if (f) openFile(f); }),
+      tile('convert', 'Converter', 'PDF to Word, Word to PDF, Excel to PDF, PDF to PowerPoint and more.', () => { location.hash = '#/convert'; }, 'k-convert', 'convert'),
+    ),
+    h('div', { class: 'section-title' }, 'Templates & quick tools'),
+    h('div', { class: 'quick' },
+      ...Object.entries(TEMPLATES).flatMap(([kind, list]) => list.filter((t) => t.key !== 'blank').map((t) =>
+        h('button', { class: 'chip', onclick: () => newFile(kind, t.key), html: `${icon(KIND_META[kind].icon, 15)} ${escapeHtml(t.name)}` }))),
+      h('button', { class: 'chip', onclick: mergePdfs, html: `${icon('merge', 15)} Merge PDFs` }),
+      h('button', { class: 'chip', onclick: imagesToPdf, html: `${icon('image', 15)} Images to PDF` }),
+      h('button', { class: 'chip', onclick: () => { location.hash = '#/convert'; }, html: `${icon('convert', 15)} PDF to Word` }),
+    ),
+    h('div', { class: 'section-title' }, h('span', {}, 'Recent files'), h('span', { class: 'muted', style: { fontWeight: 400, fontSize: '12px' } }, 'Saved automatically in this browser')),
+    recentBox,
+    h('p', { class: 'footer-note' }, 'MuzeOffice is a free, installable web app. Use your browser\'s "Install" option to add it to your desktop or home screen.'),
+  );
+  app.append(view);
+
+  async function refresh() {
+    const recs = await listRecords();
+    recentBox.replaceChildren();
+    if (!recs.length) { recentBox.append(h('div', { class: 'empty' }, 'No files yet. Create something above or open a file.')); return; }
+    for (const r of recs) {
+      const meta = KIND_META[r.kind] || KIND_META.doc;
+      const more = h('button', { class: 'icon-btn', 'aria-label': 'More actions', html: icon('more') });
+      more.addEventListener('click', (e) => {
+        e.stopPropagation();
+        dropdown(more, [
+          { label: 'Open', icon: icon('open', 16), action: () => { location.hash = `#/edit/${r.id}`; } },
+          { label: 'Download', icon: icon('download', 16), action: () => downloadRecord(r.id) },
+          { label: 'Rename', icon: icon('text', 16), action: async () => { const n = await promptText('Rename', 'Name', r.name); if (n) { const rec = await getRecord(r.id); rec.name = n.trim() || rec.name; await saveRecord(rec); refresh(); } } },
+          { label: 'Duplicate', icon: icon('copy', 16), action: async () => { const rec = await getRecord(r.id); await saveRecord({ ...rec, id: uid(), name: `${rec.name} (copy)` }); refresh(); } },
+          '-',
+          { label: 'Delete', icon: icon('trash', 16), action: async () => { if (await confirmBox('Delete file?', `"${r.name}" will be permanently removed from this device.`, 'Delete', true)) { await deleteRecord(r.id); refresh(); } } },
+        ]);
+      });
+      recentBox.append(h('div', { class: 'recent-row', onclick: () => { location.hash = `#/edit/${r.id}`; } },
+        h('div', { class: `kicon ${meta.cls}`, html: icon(meta.icon, 16) }),
+        h('div', { class: 'name' }, r.name),
+        h('div', { class: 'date' }, formatDate(r.updated)),
+        more,
+      ));
+    }
+  }
+  await refresh();
+  return {};
+}
+
+async function downloadRecord(id) {
+  const rec = await getRecord(id);
+  const mod = await loadEditor(rec.kind);
+  const b = busy('Preparing download…');
+  try {
+    const { blob, name } = await mod.download(rec);
+    await downloadBlob(blob, name);
+  } catch (err) {
+    toast(`Download failed: ${err.message}`, 'error');
+  } finally { b.close(); }
+}
+
+function wireDrop(el, onFiles) {
+  el.addEventListener('dragover', (e) => { e.preventDefault(); el.classList.add('over'); });
+  el.addEventListener('dragleave', () => el.classList.remove('over'));
+  el.addEventListener('drop', (e) => { e.preventDefault(); el.classList.remove('over'); onFiles([...e.dataTransfer.files]); });
+}
+
+// ---------------- converter ----------------
+
+let pendingConvertFiles = null;
+
+async function renderConverter() {
+  document.title = 'Convert – MuzeOffice';
+  const { targetsFor, optionsFor, convertFiles, FORMATS } = await import('./convert/index.js');
+  let files = pendingConvertFiles || [];
+  pendingConvertFiles = null;
+  let target = null;
+  let layout = 'text';
+
+  const fileList = h('div', { class: 'conv-files' });
+  const targetsBox = h('div', { class: 'targets' });
+  const optsBox = h('div', {});
+  const goBtn = h('button', { class: 'btn btn-primary', disabled: true, onclick: run }, h('span', { html: icon('convert') }), 'Convert');
+  const resultBox = h('div', {});
+  const stepTarget = h('div', { class: 'conv-card', hidden: true }, h('h3', { style: { marginTop: 0 } }, '2. Convert to'), targetsBox, optsBox, h('div', { class: 'row', style: { marginTop: '14px', justifyContent: 'flex-end' } }, goBtn));
+
+  const drop = h('div', { class: 'conv-drop', tabindex: 0, role: 'button', onclick: async () => add(await pickFiles({ multiple: true })) },
+    h('div', { html: icon('upload', 32) }), h('strong', {}, 'Choose files or drop them here'),
+    h('div', { style: { fontSize: '13px', marginTop: '4px' } }, 'PDF · DOCX · XLSX · XLS · CSV · ODS · PPTX · TXT · MD · HTML · JPG · PNG'));
+  wireDrop(drop, add);
+
+  function add(newFiles) {
+    const ok = newFiles.filter((f) => fileKind(f.name));
+    if (ok.length < newFiles.length) toast('Some files were skipped (unsupported type)', 'error');
+    files = [...files, ...ok];
+    target = null;
+    refresh();
+  }
+
+  function refresh() {
+    fileList.replaceChildren(...files.map((f, i) => {
+      const k = fileKind(f.name);
+      const meta = KIND_META[k] || { icon: 'image', cls: 'k-image' };
+      return h('div', { class: 'conv-file' },
+        h('div', { class: `kicon ${meta.cls}`, style: { width: '28px', height: '28px', borderRadius: '7px', display: 'grid', placeItems: 'center', color: '#fff' }, html: icon(meta.icon, 15) }),
+        h('div', { class: 'name' }, f.name),
+        h('span', { class: 'muted', style: { fontSize: '12px' } }, `${(f.size / 1024 / 1024).toFixed(f.size > 1e6 ? 1 : 2)} MB`),
+        h('button', { class: 'icon-btn', 'aria-label': 'Remove', html: icon('x', 16), onclick: () => { files.splice(i, 1); target = null; refresh(); } }));
+    }));
+    const targets = targetsFor(files);
+    stepTarget.hidden = !files.length;
+    if (files.length && !targets.length) targetsBox.replaceChildren(h('p', { class: 'muted' }, 'These files can\'t be converted together. Convert files of one type at a time.'));
+    else targetsBox.replaceChildren(...targets.map((t) => h('button', {
+      class: `target${t === target ? ' active' : ''}`,
+      onclick: () => { target = t; refresh(); },
+    }, h('div', {}, h('div', { class: 'ext' }, FORMATS[t].label), h('small', {}, `.${t} · ${FORMATS[t].desc}`)))));
+    const opts = target ? optionsFor(files, target) : [];
+    optsBox.replaceChildren();
+    if (opts.includes('layout')) {
+      const opt = (val, title, desc) => h('label', { class: 'opt' },
+        h('input', { type: 'radio', name: 'layout', checked: layout === val, onchange: () => { layout = val; } }),
+        h('div', {}, h('strong', {}, title), h('small', {}, desc)));
+      optsBox.append(h('h4', { style: { margin: '16px 0 8px' } }, 'Layout'),
+        opt('text', 'Editable text', 'Recovers headings, paragraphs and lists as editable text. Best for editing.'),
+        opt('exact', 'Exact look', 'Each page becomes a picture, so it looks exactly like the PDF. The text can\'t be edited.'));
+    }
+    goBtn.disabled = !target || !files.length;
+    if (files.length > 1 && target && files.every((f) => fileKind(f.name) === 'image')) goBtn.lastChild.textContent = `Combine ${files.length} images`;
+    else goBtn.lastChild.textContent = files.length > 1 ? `Convert ${files.length} files` : 'Convert';
+  }
+
+  async function run() {
+    const b = busy('Converting…');
+    try {
+      const results = await convertFiles(files, target, { layout, onProgress: b.update });
+      resultBox.replaceChildren(h('div', { class: 'conv-card' },
+        h('h3', { style: { marginTop: 0 } }, 'Done'),
+        ...results.map((r) => {
+          const outKind = fileKind(r.name);
+          return h('div', { class: 'conv-file' },
+            h('div', { html: icon('check', 18), style: { color: 'var(--success)' } }),
+            h('div', { class: 'name' }, r.name),
+            outKind && loaders[outKind] ? h('button', { class: 'btn', onclick: () => openFile(new File([r.blob], r.name, { type: r.blob.type })) }, 'Open in editor') : null,
+            h('button', { class: 'btn btn-primary', onclick: () => downloadBlob(r.blob, r.name) }, h('span', { html: icon('download', 16) }), 'Download'));
+        })));
+      for (const r of results) downloadBlob(r.blob, r.name);
+      resultBox.scrollIntoView({ behavior: 'smooth' });
+    } catch (err) {
+      console.error(err);
+      toast(`Conversion failed: ${err.message}`, 'error', 6000);
+    } finally { b.close(); }
+  }
+
+  const matrix = h('table', { class: 'matrix' },
+    h('tr', {}, h('th', {}, 'From'), h('th', {}, 'To')),
+    [['PDF', 'Word, PowerPoint, Excel, CSV, Text, HTML, Markdown, PNG/JPG'],
+      ['Word / HTML / Text / Markdown', 'PDF, PowerPoint, Excel, CSV, HTML, Text, Markdown, Word'],
+      ['Excel / CSV / ODS', 'PDF, Word, PowerPoint, Excel, CSV, ODS, HTML, Text'],
+      ['PowerPoint', 'PDF, Word, Excel, HTML, Text, PNG/JPG'],
+      ['Images', 'PDF (combined), Word, PowerPoint']].map(([a, b2]) => h('tr', {}, h('td', {}, a), h('td', {}, b2))));
+
+  app.append(h('div', { class: 'conv' },
+    h('header', { class: 'home-header' },
+      h('button', { class: 'icon-btn', 'aria-label': 'Back', html: icon('back', 20), onclick: () => { location.hash = '#/'; } }),
+      h('div', { class: 'app-badge k-convert', html: icon('convert', 18) }),
+      h('h2', { style: { margin: 0, fontSize: '19px' } }, 'Convert files'),
+    ),
+    h('div', { class: 'conv-card' }, h('h3', { style: { marginTop: 0 } }, '1. Add files'), drop, fileList),
+    stepTarget,
+    resultBox,
+    h('div', { class: 'conv-card' }, h('h3', { style: { marginTop: 0 } }, 'Supported conversions'), matrix,
+      h('p', { class: 'muted', style: { fontSize: '13px', lineHeight: 1.5 } }, 'All conversions run privately in your browser. Converting from PDF recovers text, headings, lists and table layout as well as it can. Pick "Exact look" when the page design matters more than editing.')),
+  ));
+  refresh();
+  return {};
+}
+
+// ---------------- boot ----------------
+
+window.addEventListener('hashchange', route);
+route();
+requestPersistence();
+
+// Open files passed by the OS when installed ("Open with MuzeOffice").
+if ('launchQueue' in window) {
+  window.launchQueue.setConsumer(async (params) => {
+    for (const handle of params.files || []) {
+      const file = await handle.getFile();
+      await openFile(file);
+      break;
+    }
+  });
+}
+
+// Global drag & drop: drop a file anywhere on the home screen to open it.
+document.addEventListener('dragover', (e) => { if (!location.hash || location.hash === '#/') e.preventDefault(); });
+document.addEventListener('drop', (e) => {
+  if ((location.hash && location.hash !== '#/') || e.defaultPrevented) return;
+  e.preventDefault();
+  const f = e.dataTransfer?.files?.[0];
+  if (f) openFile(f);
+});
+
+const updateSW = registerSW({
+  onNeedRefresh() {
+    modal({
+      title: 'Update available',
+      body: 'A new version of MuzeOffice is ready. Reload to update? Your files are saved.',
+      actions: [{ label: 'Later', value: false }, { label: 'Reload', primary: true, value: true }],
+    }).then((ok) => { if (ok) updateSW(true); });
+  },
+  onOfflineReady() { toast('MuzeOffice is ready to work offline', 'success'); },
+});

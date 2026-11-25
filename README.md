@@ -1,0 +1,78 @@
+# MuzeOffice
+
+A free, installable office suite that runs entirely in the browser. It has no accounts, no subscriptions and no server. Files never leave the device, and it works offline once installed.
+
+## What's inside
+
+| App | What it does | Opens | Saves / exports |
+|---|---|---|---|
+| **Document** | Rich text editor with headings, fonts, colours, lists, tables, images, links, page breaks, find & replace, word count and print | .docx .html .txt .md | .docx .pdf .pptx .xlsx .html .md .txt |
+| **Spreadsheet** | Grid with ~70 Excel-style formulas, multiple sheets, number formats, styles, sort, AutoSum, copy/paste with Excel, undo/redo | .xlsx .xls .csv .tsv .ods | .xlsx .csv .ods .pdf .docx .pptx .html .md |
+| **Presentation** | Slides with text, images, shapes and tables, 6 themes, layouts, speaker notes and full-screen present mode | .pptx | .pptx .pdf .png (zip) .docx .xlsx .html .txt |
+| **PDF editor** | Add text, **edit existing text**, highlight, white-out, **redact**, draw, sign, add images, fill forms, rotate/delete/reorder/insert pages, merge, extract, split | .pdf, images | .pdf .docx .pptx .xlsx .png .txt .html |
+| **Converter** | Batch conversion between all of the above | everything above | see the table below |
+
+### Conversions
+
+| From | To |
+|---|---|
+| PDF | Word, PowerPoint, Excel, CSV, Text, HTML, Markdown, PNG/JPG |
+| Word / HTML / Text / Markdown | PDF, PowerPoint, Excel, CSV, HTML, Text, Markdown, Word |
+| Excel / CSV / ODS | PDF, Word, PowerPoint, Excel, CSV, ODS, HTML, Text, Markdown |
+| PowerPoint | PDF, Word, Excel, HTML, Text, Markdown, PNG/JPG |
+| Images | PDF (combined), Word, PowerPoint |
+
+For PDF → Word and PDF → PowerPoint you choose between **Editable text** and **Exact look**. Editable text recovers headings, paragraphs, lists and tables. Exact look turns each page into a picture.
+
+## Run it
+
+Requires Node 18+.
+
+```bash
+npm install        # also copies pdf.js fonts into public/pdfjs
+npm run dev        # http://localhost:5173
+npm run build      # production build in dist/
+npm run preview    # serve the production build at http://localhost:4173
+```
+
+## Deploy
+
+`dist/` is a static site. Host it on any static host over **HTTPS**, which is required for installation and offline use. Netlify, Vercel, Cloudflare Pages, GitHub Pages or your own server all work. Once a user opens it, the browser offers **Install**. The installed desktop app can also open PDF, Word, Excel and PowerPoint files directly from the file manager ("Open with").
+
+To host under a sub-path (for example `https://example.com/office/`), add `base: '/office/'` to `vite.config.js`.
+
+## How it works
+
+- **No backend.** Every editor and every conversion runs in the browser using open-source libraries: pdf.js (render and extract PDF text), pdf-lib (edit and write PDF), mammoth (read .docx), docx (write .docx), SheetJS (read and write spreadsheets), pptxgenjs (write .pptx), JSZip (read .pptx), jsPDF + autotable (write PDF) and html2canvas (render slides).
+- **One shared model.** Each reader turns a file into a common document model of sections, headings, paragraphs with styled runs, lists, tables and images. Each writer turns that model into a format. That is how any input can become any output (`src/convert/`).
+- **Storage.** Files are autosaved in the browser's IndexedDB (`src/storage.js`). Clearing site data removes them, so download anything important.
+- **Offline.** A Workbox service worker precaches the app and pdf.js fonts (about 6.5 MB).
+
+## Project layout
+
+```
+src/
+  main.js              home screen, converter page, routing, file opening, PWA hooks
+  templates.js         starter templates (letter, resume, notes, budget, invoice, pitch deck)
+  util.js storage.js icons.js styles.css
+  convert/
+    ir.js              shared document model, HTML⇄model, Markdown→HTML
+    readers.js         PDF, DOCX, XLSX/CSV/ODS, PPTX, text, images → model
+    writers.js         model → DOCX, XLSX/CSV/ODS, PPTX, PDF, HTML, TXT, MD
+    index.js           conversion matrix and pipeline
+  editors/
+    word.js  sheet.js  formula.js  slides.js  slides-render.js  pdf.js  chrome.js
+```
+
+## Known limitations
+
+These are honest trade-offs of doing everything in the browser without a server:
+
+- **PDF → Word/PowerPoint** recovers structure (headings, paragraphs, lists, tables) but not the exact layout, fonts or embedded pictures in "Editable text" mode. Use "Exact look" when appearance matters. Scanned PDFs (images only) become picture pages, because there is no OCR.
+- **White-out** only hides content visually; the original text stays in the file. Use **Redact** for anything sensitive. Redacted pages are flattened into images on download, so the content is truly removed.
+- **"Edit text" in PDFs** covers the original line and types the new text on top in a standard font (Helvetica, Times or Courier).
+- **.docx import** keeps headings, bold/italic/underline, lists, tables, links and images. It does not keep exact fonts, colours, headers/footers or page layout. Exports use clean default styling.
+- **Spreadsheet export** keeps values, formulas, number formats and column widths, but not cell colours or bold. The free SheetJS build cannot write styles.
+- **PDF export of documents** uses standard PDF fonts, which cover Western European characters. For other scripts, use **Print → Save as PDF** in the document editor, which keeps the exact layout and every character.
+- **PowerPoint import** keeps text, positions, images, tables, backgrounds and notes, but not animations, charts or SmartArt.
+- Old binary formats (.doc, .ppt) aren't supported. Save them as .docx / .pptx first.

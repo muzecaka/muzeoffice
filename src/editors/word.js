@@ -1,0 +1,354 @@
+// Document editor (Word-like): rich text on a page, opens/saves .docx, exports to many formats.
+
+import { h, $$, readAs, extOf, pickFiles, blobToDataURL, modal, promptText, toast, dropdown, escapeHtml, sanitizeFileName } from '../util.js';
+import { icon } from '../icons.js';
+import { editorFrame, tbBtn, tbSep, tbSelect, tbColor } from './chrome.js';
+import { htmlToIR, mdToHtml } from '../convert/ir.js';
+
+export const create = () => ({ html: '<h1>Untitled document</h1><p>Start typing here…</p>' });
+
+/** Strips anything active (scripts, handlers, frames) from untrusted HTML. */
+export function sanitizeHtml(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  doc.querySelectorAll('script,iframe,object,embed,link,meta,base,form,input,button,textarea,select,style,noscript,frame,frameset,svg').forEach((n) => n.remove());
+  doc.querySelectorAll('*').forEach((el) => {
+    for (const a of [...el.attributes]) {
+      const n = a.name.toLowerCase();
+      if (n.startsWith('on') || n === 'srcdoc' || n === 'formaction') el.removeAttribute(a.name);
+      else if ((n === 'href' || n === 'src' || n === 'xlink:href') && /^\s*(javascript|vbscript|data:text\/html)/i.test(a.value)) el.removeAttribute(a.name);
+    }
+  });
+  return doc.body.innerHTML;
+}
+
+export async function importFile(file) {
+  const ext = extOf(file.name);
+  let html;
+  if (ext === 'docx') {
+    const { docxToHtml } = await import('../convert/readers.js');
+    html = await docxToHtml(await readAs(file));
+  } else if (ext === 'md' || ext === 'markdown') html = mdToHtml(await readAs(file, 'text'));
+  else if (ext === 'html' || ext === 'htm') html = await readAs(file, 'text');
+  else html = (await readAs(file, 'text')).replace(/\r\n?/g, '\n').split(/\n\s*\n/).map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br>')}</p>`).join('');
+  return { html: sanitizeHtml(html) || '<p><br></p>' };
+}
+
+async function exportAs(html, name, ext) {
+  const { writeDocx, writePdf, writeHtml, writeTxt, writeMd, writeSpreadsheet, writePptx } = await import('../convert/writers.js');
+  const ir = await htmlToIR(html, name);
+  const fn = { docx: writeDocx, pdf: writePdf, html: writeHtml, txt: writeTxt, md: writeMd, pptx: writePptx, xlsx: (x) => writeSpreadsheet(x, 'xlsx') }[ext];
+  return { blob: await fn(ir), name: `${sanitizeFileName(name)}.${ext}` };
+}
+
+export const download = (record) => exportAs(record.data.html, record.name, 'docx');
+
+const FONTS = ['Calibri', 'Arial', 'Times New Roman', 'Georgia', 'Garamond', 'Verdana', 'Tahoma', 'Trebuchet MS', 'Courier New', 'Segoe UI'];
+const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 60, 72];
+
+export async function mount(root, record, app) {
+  const page = h('div', { class: 'page', contentEditable: 'true', spellcheck: true, role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Document' });
+  page.innerHTML = sanitizeHtml(record.data.html || '<p><br></p>');
+  const scroller = h('div', { class: 'doc-scroll' }, page);
+  const stats = h('div', { class: 'word-stats' });
+
+  const frame = editorFrame(root, record, app, {
+    getData: () => ({ html: page.innerHTML }),
+    exports: [
+      { label: 'Word document', ext: 'docx', run: () => exportAs(page.innerHTML, record.name, 'docx') },
+      { label: 'PDF', ext: 'pdf', run: () => exportAs(page.innerHTML, record.name, 'pdf') },
+      '-',
+      { label: 'PowerPoint (slides from headings)', ext: 'pptx', run: () => exportAs(page.innerHTML, record.name, 'pptx') },
+      { label: 'Excel (tables & text)', ext: 'xlsx', run: () => exportAs(page.innerHTML, record.name, 'xlsx') },
+      '-',
+      { label: 'Web page', ext: 'html', run: () => exportAs(page.innerHTML, record.name, 'html') },
+      { label: 'Markdown', ext: 'md', run: () => exportAs(page.innerHTML, record.name, 'md') },
+      { label: 'Plain text', ext: 'txt', run: () => exportAs(page.innerHTML, record.name, 'txt') },
+    ],
+    actions: [h('button', { class: 'icon-btn', title: 'Print or save as PDF with exact layout', 'aria-label': 'Print', html: icon('print'), onclick: () => window.print() })],
+  });
+  frame.body.append(scroller, stats);
+
+  // ---- commands ----
+  let savedRange = null;
+  const saveSel = () => {
+    const sel = getSelection();
+    if (sel.rangeCount && page.contains(sel.anchorNode)) savedRange = sel.getRangeAt(0).cloneRange();
+  };
+  const restoreSel = () => {
+    if (!savedRange) { page.focus(); return; }
+    page.focus();
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(savedRange);
+  };
+  const exec = (cmd, val = null, css = false) => {
+    restoreSel();
+    document.execCommand('styleWithCSS', false, css);
+    document.execCommand(cmd, false, val);
+    document.execCommand('styleWithCSS', false, false);
+    saveSel();
+    updateState();
+    frame.changed();
+  };
+  const insertHtml = (html) => exec('insertHTML', html);
+
+  const setFontSize = (pt) => {
+    restoreSel();
+    document.execCommand('styleWithCSS', false, false);
+    document.execCommand('fontSize', false, '7');
+    for (const f of $$('font[size="7"]', page)) {
+      const span = h('span', { style: { fontSize: `${pt}pt` } });
+      span.append(...f.childNodes);
+      f.replaceWith(span);
+    }
+    saveSel();
+    frame.changed();
+  };
+
+  const blockSel = tbSelect([
+    { value: 'p', label: 'Normal text' }, { value: 'h1', label: 'Heading 1' }, { value: 'h2', label: 'Heading 2' },
+    { value: 'h3', label: 'Heading 3' }, { value: 'h4', label: 'Heading 4' }, { value: 'blockquote', label: 'Quote' }, { value: 'pre', label: 'Code' },
+  ], 'Paragraph style', (v) => exec('formatBlock', `<${v}>`), 'p');
+  blockSel.style.width = '128px';
+  const fontSel = tbSelect(FONTS, 'Font', (v) => exec('fontName', v), 'Calibri');
+  fontSel.style.width = '130px';
+  const sizeSel = tbSelect(SIZES.map(String), 'Font size', (v) => setFontSize(+v), '11');
+
+  const stateBtns = {};
+  const toggle = (cmd, label, title, style) => {
+    const b = h('button', { class: 'tb', title, 'aria-label': title, type: 'button', style }, label);
+    b.addEventListener('mousedown', (e) => e.preventDefault());
+    b.addEventListener('click', () => exec(cmd));
+    stateBtns[cmd] = b;
+    return b;
+  };
+  const alignBtns = {
+    justifyLeft: tbBtn('alignL', 'Align left', () => exec('justifyLeft')),
+    justifyCenter: tbBtn('alignC', 'Center', () => exec('justifyCenter')),
+    justifyRight: tbBtn('alignR', 'Align right', () => exec('justifyRight')),
+    justifyFull: tbBtn('alignJ', 'Justify', () => exec('justifyFull')),
+  };
+  const ulBtn = tbBtn('list', 'Bulleted list', () => exec('insertUnorderedList'));
+  const olBtn = tbBtn('listOl', 'Numbered list', () => exec('insertOrderedList'));
+
+  const tableBtn = tbBtn('table', 'Table', () => {
+    const cell = currentCell();
+    dropdown(tableBtn, [
+      { label: 'Insert table…', action: insertTable },
+      '-',
+      { label: 'Insert row above', disabled: !cell, action: () => tableOp('rowAbove') },
+      { label: 'Insert row below', disabled: !cell, action: () => tableOp('rowBelow') },
+      { label: 'Insert column left', disabled: !cell, action: () => tableOp('colLeft') },
+      { label: 'Insert column right', disabled: !cell, action: () => tableOp('colRight') },
+      '-',
+      { label: 'Delete row', disabled: !cell, action: () => tableOp('delRow') },
+      { label: 'Delete column', disabled: !cell, action: () => tableOp('delCol') },
+      { label: 'Delete table', disabled: !cell, action: () => tableOp('delTable') },
+    ]);
+  });
+
+  frame.toolbar.append(
+    tbBtn('undo', 'Undo (Ctrl+Z)', () => exec('undo')),
+    tbBtn('redo', 'Redo (Ctrl+Y)', () => exec('redo')),
+    tbSep(),
+    blockSel, fontSel, sizeSel,
+    tbSep(),
+    toggle('bold', 'B', 'Bold (Ctrl+B)', { fontWeight: 800 }),
+    toggle('italic', 'I', 'Italic (Ctrl+I)', { fontStyle: 'italic', fontFamily: 'Georgia, serif' }),
+    toggle('underline', 'U', 'Underline (Ctrl+U)', { textDecoration: 'underline' }),
+    toggle('strikeThrough', 'S', 'Strikethrough', { textDecoration: 'line-through' }),
+    tbColor('A', 'Text color', '#1f2328', (v) => exec('foreColor', v, true)),
+    tbColor('<span style="background:#fde047;padding:0 3px;border-radius:2px">ab</span>', 'Highlight', '#fde047', (v) => exec('hiliteColor', v, true)),
+    tbSep(),
+    ...Object.values(alignBtns),
+    tbSep(),
+    ulBtn, olBtn,
+    tbBtn('outdent', 'Decrease indent', () => exec('outdent')),
+    tbBtn('indent', 'Increase indent', () => exec('indent')),
+    tbSep(),
+    tbBtn('link', 'Insert link', async () => {
+      saveSel();
+      const url = await promptText('Insert link', 'Web address', 'https://');
+      if (url && url !== 'https://') {
+        if (savedRange?.collapsed) insertHtml(`<a href="${escapeHtml(url)}">${escapeHtml(url)}</a>`);
+        else exec('createLink', url);
+      }
+    }),
+    tbBtn('image', 'Insert image', async () => {
+      saveSel();
+      const [f] = await pickFiles({ accept: 'image/*' });
+      if (f) insertHtml(`<img src="${await blobToDataURL(f)}" style="max-width:100%">`);
+    }),
+    tableBtn,
+    tbBtn('pagebreak', 'Page break', () => insertHtml('<hr class="page-break"><p><br></p>')),
+    tbSep(),
+    tbBtn('search', 'Find & replace (Ctrl+H)', findReplace),
+    tbBtn('eraser', 'Clear formatting', () => { exec('removeFormat'); exec('formatBlock', '<p>'); }),
+  );
+
+  // ---- tables ----
+  function currentCell() {
+    const sel = getSelection();
+    let n = sel.anchorNode || savedRange?.startContainer;
+    while (n && n !== page) { if (n.nodeName === 'TD' || n.nodeName === 'TH') return n; n = n.parentNode; }
+    return null;
+  }
+  async function insertTable() {
+    saveSel();
+    const rows = h('input', { class: 'input', type: 'number', value: '3', min: '1', max: '100' });
+    const cols = h('input', { class: 'input', type: 'number', value: '3', min: '1', max: '20' });
+    const header = h('input', { type: 'checkbox', checked: true });
+    const ok = await modal({
+      title: 'Insert table',
+      body: h('div', {}, h('div', { class: 'row' }, h('label', { class: 'field', style: { flex: 1 } }, h('span', {}, 'Rows'), rows), h('label', { class: 'field', style: { flex: 1 } }, h('span', {}, 'Columns'), cols)),
+        h('label', { class: 'row' }, header, 'Header row')),
+      actions: [{ label: 'Cancel', value: false }, { label: 'Insert', primary: true, value: true }],
+    });
+    if (!ok) return;
+    const r = Math.max(1, Math.min(100, +rows.value || 3)), c = Math.max(1, Math.min(20, +cols.value || 3));
+    let html = '<table>';
+    for (let i = 0; i < r; i++) html += '<tr>' + Array.from({ length: c }, () => (i === 0 && header.checked ? '<th><br></th>' : '<td><br></td>')).join('') + '</tr>';
+    insertHtml(html + '</table><p><br></p>');
+  }
+  function tableOp(op) {
+    const cell = currentCell();
+    if (!cell) return;
+    const tr = cell.parentElement;
+    const table = cell.closest('table');
+    const idx = cell.cellIndex;
+    const mkRow = () => { const r = tr.cloneNode(false); for (let i = 0; i < tr.cells.length; i++) r.append(h('td', {}, h('br'))); return r; };
+    if (op === 'rowAbove') tr.before(mkRow());
+    else if (op === 'rowBelow') tr.after(mkRow());
+    else if (op === 'colLeft' || op === 'colRight') for (const row of table.rows) { const ref = row.cells[Math.min(idx, row.cells.length - 1)]; const n = h(ref?.tagName === 'TH' ? 'th' : 'td', {}, h('br')); if (op === 'colLeft') ref.before(n); else ref.after(n); }
+    else if (op === 'delRow') { tr.remove(); if (!table.rows.length) table.remove(); }
+    else if (op === 'delCol') { for (const row of [...table.rows]) row.cells[idx]?.remove(); if (!table.rows[0]?.cells.length) table.remove(); }
+    else if (op === 'delTable') table.remove();
+    frame.changed();
+  }
+
+  // ---- find & replace ----
+  async function findReplace() {
+    saveSel();
+    const find = h('input', { class: 'input' });
+    const repl = h('input', { class: 'input' });
+    const cs = h('input', { type: 'checkbox' });
+    const info = h('p', { class: 'muted' }, '');
+    const count = () => {
+      if (!find.value) { info.textContent = ''; return; }
+      const re = new RegExp(find.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), cs.checked ? 'g' : 'gi');
+      info.textContent = `${(page.textContent.match(re) || []).length} match(es)`;
+    };
+    find.addEventListener('input', count);
+    cs.addEventListener('change', count);
+    const res = await modal({
+      title: 'Find & replace',
+      body: h('div', {}, h('label', { class: 'field' }, h('span', {}, 'Find'), find), h('label', { class: 'field' }, h('span', {}, 'Replace with'), repl), h('label', { class: 'row' }, cs, 'Match case'), info),
+      actions: [{ label: 'Close', value: null }, { label: 'Replace all', primary: true, value: 'all' }],
+      onOpen: () => find.focus(),
+    });
+    if (res !== 'all' || !find.value) return;
+    const re = new RegExp(find.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), cs.checked ? 'g' : 'gi');
+    let n = 0;
+    const walker = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    for (const t of nodes) {
+      const v = t.nodeValue.replace(re, () => { n++; return repl.value; });
+      if (v !== t.nodeValue) t.nodeValue = v;
+    }
+    toast(n ? `Replaced ${n} occurrence(s)` : 'No matches found');
+    if (n) frame.changed();
+  }
+
+  // ---- image sizing popover ----
+  let imgPop = null;
+  const closeImgPop = () => { imgPop?.remove(); imgPop = null; };
+  page.addEventListener('click', (e) => {
+    closeImgPop();
+    if (e.target.tagName !== 'IMG') return;
+    const img = e.target;
+    const r = img.getBoundingClientRect();
+    imgPop = h('div', { class: 'menu', style: { display: 'flex', gap: '4px', padding: '4px', minWidth: '0', left: `${r.left}px`, top: `${Math.max(8, r.top - 46)}px` } },
+      ...[25, 50, 75, 100].map((p) => h('button', { class: 'btn', style: { height: '30px', padding: '0 8px' }, onclick: () => { img.style.width = `${p}%`; img.style.height = 'auto'; img.removeAttribute('width'); img.removeAttribute('height'); closeImgPop(); frame.changed(); } }, `${p}%`)),
+      h('button', { class: 'btn', style: { height: '30px', padding: '0 8px' }, onclick: () => { img.remove(); closeImgPop(); frame.changed(); }, html: icon('trash', 16) }));
+    document.body.append(imgPop);
+  });
+  scroller.addEventListener('scroll', closeImgPop);
+
+  // ---- state & events ----
+  function updateState() {
+    for (const [cmd, b] of Object.entries(stateBtns)) { try { b.classList.toggle('on', document.queryCommandState(cmd)); } catch { /* ignore */ } }
+    for (const [cmd, b] of Object.entries(alignBtns)) { try { b.classList.toggle('on', document.queryCommandState(cmd)); } catch { /* ignore */ } }
+    try {
+      ulBtn.classList.toggle('on', document.queryCommandState('insertUnorderedList'));
+      olBtn.classList.toggle('on', document.queryCommandState('insertOrderedList'));
+      const block = String(document.queryCommandValue('formatBlock') || 'p').toLowerCase().replace(/[<>]/g, '');
+      blockSel.value = ['h1', 'h2', 'h3', 'h4', 'blockquote', 'pre'].includes(block) ? block : 'p';
+      const font = String(document.queryCommandValue('fontName') || '').split(',')[0].replace(/["']/g, '').trim();
+      if (FONTS.includes(font)) fontSel.value = font;
+    } catch { /* ignore */ }
+    const sel = getSelection();
+    const node = sel.anchorNode?.nodeType === 3 ? sel.anchorNode.parentElement : sel.anchorNode;
+    if (node && page.contains(node)) {
+      const pt = Math.round(parseFloat(getComputedStyle(node).fontSize) * 0.75);
+      if (SIZES.includes(pt)) sizeSel.value = String(pt);
+    }
+  }
+  const onSelChange = () => { if (page.contains(getSelection().anchorNode)) { saveSel(); updateState(); } };
+  document.addEventListener('selectionchange', onSelChange);
+
+  const updateStats = () => {
+    const text = page.innerText || '';
+    const words = (text.match(/\S+/g) || []).length;
+    stats.textContent = `${words.toLocaleString()} words · ${text.replace(/\s/g, '').length.toLocaleString()} characters`;
+  };
+  updateStats();
+  let statsT;
+  page.addEventListener('input', () => { frame.changed(); clearTimeout(statsT); statsT = setTimeout(updateStats, 400); });
+
+  page.addEventListener('keydown', (e) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); frame.flush(); toast('Saved', 'success', 1200); }
+    else if (mod && e.key.toLowerCase() === 'h') { e.preventDefault(); findReplace(); }
+    else if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); frame.toolbar.querySelector('[title="Insert link"]').click(); }
+    else if (e.key === 'Tab') {
+      e.preventDefault();
+      const inList = document.queryCommandState('insertUnorderedList') || document.queryCommandState('insertOrderedList');
+      if (inList) exec(e.shiftKey ? 'outdent' : 'indent');
+      else if (currentCell() && !e.shiftKey) {
+        const cells = [...currentCell().closest('table').querySelectorAll('td,th')];
+        const next = cells[cells.indexOf(currentCell()) + 1];
+        if (next) { const r = document.createRange(); r.selectNodeContents(next); r.collapse(true); getSelection().removeAllRanges(); getSelection().addRange(r); }
+      } else if (!e.shiftKey) exec('insertText', '    ');
+    }
+  });
+
+  page.addEventListener('paste', async (e) => {
+    const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
+    if (files.length) {
+      e.preventDefault();
+      for (const f of files) insertHtml(`<img src="${await blobToDataURL(f)}" style="max-width:100%">`);
+      return;
+    }
+    const html = e.clipboardData?.getData('text/html');
+    if (html) {
+      e.preventDefault();
+      const clean = sanitizeHtml(html.replace(/<!--[\s\S]*?-->/g, '')).replace(/\sclass="?Mso[^"\s>]*"?/g, '');
+      document.execCommand('insertHTML', false, clean);
+    }
+  });
+
+  document.execCommand('defaultParagraphSeparator', false, 'p');
+  page.focus();
+  const r = document.createRange();
+  r.selectNodeContents(page);
+  r.collapse(false);
+  getSelection().removeAllRanges();
+  getSelection().addRange(r);
+  saveSel();
+
+  return {
+    flush: frame.flush,
+    destroy() { document.removeEventListener('selectionchange', onSelChange); closeImgPop(); frame.destroy(); },
+  };
+}

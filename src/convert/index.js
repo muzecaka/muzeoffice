@@ -1,0 +1,123 @@
+// Conversion orchestrator: decides which outputs each input supports and runs the pipeline.
+
+import { baseName, extOf, fileKind, readAs, MIME } from '../util.js';
+import { readFile, readImages } from './readers.js';
+import { writeDocx, writeSpreadsheet, writePptx, writePdf, writeHtml, writeTxt, writeMd } from './writers.js';
+
+export const FORMATS = {
+  pdf: { label: 'PDF', desc: 'Portable document' },
+  docx: { label: 'Word', desc: 'Editable document' },
+  xlsx: { label: 'Excel', desc: 'Spreadsheet' },
+  csv: { label: 'CSV', desc: 'Comma-separated values' },
+  ods: { label: 'ODS', desc: 'OpenDocument sheet' },
+  pptx: { label: 'PowerPoint', desc: 'Presentation' },
+  html: { label: 'HTML', desc: 'Web page' },
+  txt: { label: 'Text', desc: 'Plain text' },
+  md: { label: 'Markdown', desc: 'Formatted text' },
+  png: { label: 'PNG images', desc: 'One image per page' },
+  jpg: { label: 'JPG images', desc: 'One image per page' },
+};
+
+const TARGETS = {
+  pdf: ['docx', 'pptx', 'xlsx', 'csv', 'txt', 'html', 'md', 'png', 'jpg'],
+  doc: ['pdf', 'docx', 'pptx', 'xlsx', 'csv', 'html', 'txt', 'md'],
+  sheet: ['pdf', 'docx', 'pptx', 'xlsx', 'csv', 'ods', 'html', 'txt', 'md'],
+  slides: ['pdf', 'docx', 'xlsx', 'html', 'txt', 'md', 'png', 'jpg'],
+  image: ['pdf', 'docx', 'pptx'],
+};
+
+export function targetsFor(files) {
+  if (!files.length) return [];
+  const kinds = new Set(files.map((f) => fileKind(f.name)));
+  if (kinds.has(null)) return [];
+  if (kinds.size > 1) {
+    // Mixed inputs: only offer outputs every input supports.
+    return [...kinds].map((k) => TARGETS[k]).reduce((a, b) => a.filter((x) => b.includes(x)));
+  }
+  const kind = [...kinds][0];
+  const exts = new Set(files.map((f) => extOf(f.name)));
+  return TARGETS[kind].filter((t) => !(exts.size === 1 && exts.has(t)));
+}
+
+/** Options that matter for a given conversion (shown in the UI). */
+export function optionsFor(files, target) {
+  const kinds = new Set(files.map((f) => fileKind(f.name)));
+  if (kinds.has('pdf') && ['docx', 'pptx'].includes(target)) return ['layout'];
+  return [];
+}
+
+async function pdfToImages(file, type, onProgress) {
+  const { loadPdf, renderPage } = await import('../lib/pdfjs.js');
+  const pdf = await loadPdf(await readAs(file));
+  const blobs = [];
+  for (let p = 1; p <= pdf.numPages; p++) {
+    onProgress?.(`Rendering page ${p} of ${pdf.numPages}…`);
+    const canvas = await renderPage(await pdf.getPage(p), 2);
+    blobs.push(await new Promise((r) => canvas.toBlob(r, type === 'png' ? 'image/png' : 'image/jpeg', 0.92)));
+  }
+  await pdf.destroy();
+  return blobs;
+}
+
+async function zipImages(blobs, name, ext) {
+  if (blobs.length === 1) return { blob: blobs[0], name: `${name}.${ext}` };
+  const JSZip = (await import('jszip')).default;
+  const zip = new JSZip();
+  const pad = String(blobs.length).length;
+  blobs.forEach((b, i) => zip.file(`${name}-${String(i + 1).padStart(pad, '0')}.${ext}`, b));
+  return { blob: await zip.generateAsync({ type: 'blob' }), name: `${name}-${ext}.zip` };
+}
+
+async function writeIR(ir, target) {
+  switch (target) {
+    case 'docx': return writeDocx(ir);
+    case 'xlsx': case 'ods': case 'csv': return writeSpreadsheet(ir, target);
+    case 'pptx': return writePptx(ir);
+    case 'pdf': return writePdf(ir);
+    case 'html': return writeHtml(ir);
+    case 'txt': return writeTxt(ir);
+    case 'md': return writeMd(ir);
+    default: throw new Error(`Cannot write .${target}`);
+  }
+}
+
+/** Converts one file (or a set of images, combined) → [{ blob, name }]. */
+export async function convertFiles(files, target, { layout = 'text', onProgress } = {}) {
+  const results = [];
+  const images = files.filter((f) => fileKind(f.name) === 'image');
+  const others = files.filter((f) => fileKind(f.name) !== 'image');
+
+  if (images.length) {
+    onProgress?.('Reading images…');
+    const ir = await readImages(images);
+    results.push({ blob: await writeIR(ir, target), name: `${images.length === 1 ? baseName(images[0].name) : 'Images'}.${target}` });
+  }
+
+  for (const file of others) {
+    const kind = fileKind(file.name);
+    const name = baseName(file.name);
+    onProgress?.(`Converting ${file.name}…`);
+    if (kind === 'pdf' && (target === 'png' || target === 'jpg')) {
+      results.push(await zipImages(await pdfToImages(file, target, onProgress), name, target));
+      continue;
+    }
+    if (kind === 'slides' && ['pdf', 'png', 'jpg'].includes(target)) {
+      // Render slides visually for faithful output.
+      const { readPptx } = await import('./readers.js');
+      const { irToDeck, deckToPdf, slidesToCanvases } = await import('../editors/slides-render.js');
+      const deck = irToDeck(await readPptx(await readAs(file)));
+      if (target === 'pdf') results.push({ blob: await deckToPdf(deck, { onProgress }), name: `${name}.pdf` });
+      else {
+        const canvases = await slidesToCanvases(deck, { onProgress });
+        const blobs = await Promise.all(canvases.map((c) => new Promise((r) => c.toBlob(r, target === 'png' ? 'image/png' : 'image/jpeg', 0.92))));
+        results.push(await zipImages(blobs, name, target));
+      }
+      continue;
+    }
+    const ir = await readFile(file, { snapshots: kind === 'pdf' && layout === 'exact', onProgress });
+    onProgress?.(`Writing ${FORMATS[target].label}…`);
+    results.push({ blob: await writeIR(ir, target), name: `${name}.${target}` });
+  }
+  for (const r of results) if (!r.blob.type && MIME[extOf(r.name)]) r.blob = new Blob([r.blob], { type: MIME[extOf(r.name)] });
+  return results;
+}
