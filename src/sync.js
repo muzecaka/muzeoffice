@@ -45,6 +45,8 @@ export function recordChanged(record) {
   record.sync = { ...(record.sync || {}), dirty: true };
   const st = drive.state();
   if (!st.configured || !st.linked) return;
+  // Removed from Drive by the user: keep it local until they choose "Save to Google Drive".
+  if (record.sync.excluded) return;
   clearTimeout(timers.get(record.id));
   setStatus(record.id, idleState());
   timers.set(record.id, setTimeout(() => syncNow(record.id, record), 3000));
@@ -72,7 +74,9 @@ async function syncOnce(id, live) {
   if (!st.configured || !st.linked) return;
   if (!navigator.onLine) { setStatus(id, 'offline'); return; }
   if (!st.connected) { setStatus(id, 'needs-auth'); return; }
-  const rec = live || await getRecord(id);
+  // Always use the open editor's own record object when the file is open, so the
+  // Drive link we store is never overwritten by the editor's next save.
+  const rec = live || deps?.liveRecord?.(id) || await getRecord(id);
   if (!rec || !rec.sync?.dirty) { if (rec?.drive) setStatus(id, 'synced'); return; }
 
   setStatus(id, 'syncing');
@@ -115,34 +119,45 @@ async function syncOnce(id, live) {
   if (rec.sync.dirty) recordChanged(rec);
 }
 
-/** Uploads every file with unsynced changes (after reconnecting or coming back online). */
+/**
+ * Automatic sync covers only:
+ *  - files currently open in a tab, and
+ *  - files already saved in Drive that have unsynced edits (e.g. made offline).
+ * Other local files are never uploaded unless the user chooses "Save to Google Drive".
+ */
 let syncingAll = false;
 export async function syncAll() {
   if (syncingAll || !drive.isConnected() || !navigator.onLine) return;
   syncingAll = true;
   try {
-    for (const r of await listRecords()) if (r.sync?.dirty) await syncNow(r.id);
+    const open = new Set(deps?.openIds?.() || []);
+    for (const r of await listRecords()) {
+      if (r.sync?.excluded) continue;
+      if (open.has(r.id) && !r.drive) { await saveToDrive(r.id); continue; }
+      if (r.sync?.dirty && (r.drive || open.has(r.id))) await syncNow(r.id);
+    }
   } finally { syncingAll = false; }
 }
 
-/** First connection: offer to upload files that only exist on this device. */
-export async function offerInitialUpload() {
-  const local = (await listRecords()).filter((r) => !r.drive);
-  if (!local.length) return;
-  const ok = await modal({
-    title: 'Save your files to Google Drive?',
-    body: `You have ${local.length} file${local.length > 1 ? 's' : ''} on this device. Upload ${local.length > 1 ? 'them' : 'it'} to the MuzeOffice folder in your Google Drive so you can open ${local.length > 1 ? 'them' : 'it'} anywhere?`,
-    actions: [{ label: 'Not now', value: false }, { label: 'Upload', primary: true, value: true }],
-  });
-  if (!ok) return;
-  for (const r of local) {
-    const full = await getRecord(r.id);
-    full.sync = { dirty: true };
-    await saveRecord(full, { touch: false });
+/** Uploads one file on request (Home → ⋯ → Save to Google Drive), even if it is closed. */
+export async function saveToDrive(id) {
+  const rec = deps?.liveRecord?.(id) || await getRecord(id);
+  if (!rec) return;
+  rec.sync = { dirty: true };
+  await saveRecord(rec, { touch: false });
+  await syncNow(id);
+}
+
+/** Forget the Drive link of a local file (used after the Drive copy is removed). */
+export async function unlinkLocal(driveId) {
+  for (const r of await listRecords()) {
+    if (r.drive?.id !== driveId) continue;
+    const rec = deps?.liveRecord?.(r.id) || await getRecord(r.id);
+    delete rec.drive;
+    rec.sync = { dirty: false, excluded: true };
+    await saveRecord(rec, { touch: false });
+    window.dispatchEvent(new CustomEvent('muze:unlinked', { detail: { id: r.id } }));
   }
-  toast(`Uploading ${local.length} file(s) to Google Drive…`);
-  await syncAll();
-  toast('Your files are in Google Drive', 'success');
 }
 
 // ---------- opening from Drive ----------
@@ -155,6 +170,8 @@ export async function openDriveFile(meta) {
     if (!meta.modifiedTime) Object.assign(meta, await drive.getMeta(meta.id));
     if (local) {
       if (local.drive.modifiedTime === meta.modifiedTime) { deps.navigate(local.id); return; }
+      // A newer version is in Drive: close an open tab first so it can't overwrite the refresh.
+      if (deps?.liveRecord?.(local.id)) await deps.closeTab?.(local.id);
       const full = await getRecord(local.id);
       if (full.sync?.dirty) {
         b.close();

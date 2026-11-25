@@ -39,7 +39,7 @@ export function editorFrame(root, record, app, { getData, exports = [], actions 
       record.data = await getData();
       await app.save(record);
       dirty = false;
-      showSync(idleState());
+      showSync(record.sync?.excluded ? 'local' : idleState());
     } catch (err) {
       console.error(err);
       status.textContent = 'Save failed';
@@ -73,6 +73,8 @@ export function editorFrame(root, record, app, { getData, exports = [], actions 
   });
   const onSync = (e) => { if (e.detail?.id !== record.id) return; showSync(e.detail.state); if (e.detail.renamed) { nameInput.value = e.detail.renamed; window.dispatchEvent(new CustomEvent('muze:renamed', { detail: { id: record.id, name: e.detail.renamed } })); } };
   window.addEventListener('muze:sync', onSync);
+  const onUnlinked = (e) => { if (e.detail?.id === record.id) { delete record.drive; record.sync = { dirty: false, excluded: true }; showSync('local'); } };
+  window.addEventListener('muze:unlinked', onUnlinked);
   if (record.drive) showSync(record.sync?.dirty ? idleState() : (drive.state().linked ? 'synced' : 'local'));
 
   const runExport = async (ex) => {
@@ -210,7 +212,7 @@ export function editorFrame(root, record, app, { getData, exports = [], actions 
   return {
     topbar, toolbar, body, changed, status, ribbon,
     flush: () => (dirty ? persist.flush() : undefined),
-    destroy: () => { window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('muze:update-ready', onUpdateReady); window.removeEventListener('muze:sync', onSync); if (dirty) persist.flush(); },
+    destroy: () => { window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('muze:update-ready', onUpdateReady); window.removeEventListener('muze:sync', onSync); window.removeEventListener('muze:unlinked', onUnlinked); if (dirty) persist.flush(); },
     runExport,
   };
 }

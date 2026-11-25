@@ -50,7 +50,12 @@ export async function mount(root, record, app) {
   const stageWrap = h('div', { class: 'stage-wrap' }, holder);
   const notes = h('textarea', { class: 'notes', placeholder: 'Speaker notes…', 'aria-label': 'Speaker notes', style: { width: '100%', height: '70px', resize: 'vertical', border: '0', borderTop: '1px solid var(--border)', padding: '8px 12px', background: 'var(--surface)', fontSize: '13px' } });
   const center = h('div', { style: { display: 'grid', gridTemplateRows: '1fr auto', minHeight: '0', minWidth: '0' } }, stageWrap, notes);
+  const sorter = h('div', { class: 'sorter', hidden: true, role: 'listbox', 'aria-label': 'Slide sorter' });
+  center.append(sorter);
   const wrap = h('div', { class: 'slides-wrap' }, thumbs, center);
+  const statusBar = h('div', { class: 'slide-status' });
+  let view = 'normal'; // normal | sorter
+  let zoomMode = 'fit'; // 'fit' or a number (1 = 100%)
 
   const presentBtn = h('button', { class: 'btn', onclick: () => present(cur) }, h('span', { html: icon('play', 16) }), h('span', { class: 'btn-text' }, 'Present'));
   const frame = editorFrame(root, record, app, {
@@ -67,7 +72,8 @@ export async function mount(root, record, app) {
     ],
     actions: [presentBtn],
   });
-  frame.body.append(wrap);
+  frame.body.classList.add('slides-body');
+  frame.body.append(wrap, statusBar);
 
   // ---------- history ----------
   const undoStack = [], redoStack = [];
@@ -100,7 +106,13 @@ export async function mount(root, record, app) {
     const sl = renderSlide(s, deck);
     fr.append(sl);
     const node = h('div', { class: `thumb${i === cur ? ' active' : ''}`, draggable: true, role: 'option', 'aria-selected': String(i === cur), dataset: { i } }, h('div', { class: 'num' }, i + 1), fr);
-    node.addEventListener('click', () => go(i));
+    node.addEventListener('click', () => {
+      if (view !== 'sorter') { go(i); return; }
+      // In the sorter, only move the highlight (re-rendering would break double-click).
+      cur = i;
+      sorter.querySelectorAll('.thumb').forEach((t, j) => t.classList.toggle('active', j === i));
+      syncStatus();
+    });
     node.addEventListener('contextmenu', (e) => { e.preventDefault(); slideMenu(node, i); });
     node.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/slide', String(i)); e.dataTransfer.effectAllowed = 'move'; });
     node.addEventListener('dragover', (e) => { e.preventDefault(); node.classList.add('drag-over'); });
@@ -133,7 +145,8 @@ export async function mount(root, record, app) {
   function fit() {
     const pad = 40;
     const aw = Math.max(200, stageWrap.clientWidth - pad), ah = Math.max(120, stageWrap.clientHeight - pad);
-    scale = Math.min(aw / W, ah / H, 2);
+    scale = zoomMode === 'fit' ? Math.min(aw / W, ah / H, 2) : zoomMode;
+    syncStatus?.();
     holder.style.width = `${W * scale}px`;
     holder.style.height = `${H * scale}px`;
     if (slideEl) slideEl.style.transform = `scale(${scale})`;
@@ -147,7 +160,59 @@ export async function mount(root, record, app) {
     if (selected && !elOf(selected)) selected = null;
     paintSelection();
   }
-  function renderAll() { renderThumbs(); renderStage(); fit(); updateToolbar(); }
+  function renderAll() {
+    renderThumbs();
+    if (view === 'sorter') renderSorter();
+    else { renderStage(); fit(); }
+    updateToolbar();
+    syncStatus?.();
+  }
+  function renderSorter() {
+    sorter.replaceChildren(...deck.slides.map((_, i) => thumbNode(i)));
+    sorter.querySelector('.thumb.active')?.scrollIntoView({ block: 'nearest' });
+  }
+  function setView(v) {
+    endTyping();
+    view = v;
+    stageWrap.hidden = v === 'sorter';
+    notes.hidden = v === 'sorter' || !showNotes;
+    sorter.hidden = v !== 'sorter';
+    wrap.classList.toggle('sorter-view', v === 'sorter');
+    renderAll();
+  }
+  sorter.addEventListener('dblclick', (e) => { const t = e.target.closest('.thumb'); if (t) { cur = +t.dataset.i; setView('normal'); } });
+  let showNotes = true;
+  function toggleNotes() { showNotes = !showNotes; notes.hidden = view === 'sorter' || !showNotes; syncStatus(); requestAnimationFrame(fit); }
+  function toggleThumbs() { wrap.classList.toggle('no-thumbs'); syncStatus(); requestAnimationFrame(fit); }
+  function setZoom(z) { zoomMode = z === 'fit' ? 'fit' : Math.min(3, Math.max(0.25, Math.round(z * 100) / 100)); if (view === 'sorter') setView('normal'); fit(); }
+
+  // ---- status bar (like WPS) ----
+  const sbb = (ic, title, fn) => { const b = h('button', { class: 'sb-btn', title, 'aria-label': title, html: icon(ic, 16) }); b.addEventListener('click', fn); return b; };
+  const slideInfo = h('span', { class: 'ds-stats' });
+  const sbNotes = sbb('text', 'Notes', toggleNotes);
+  const sbThumbs = sbb('sidebar', 'Slides panel', toggleThumbs);
+  const sbNormal = sbb('slides', 'Normal view', () => setView('normal'));
+  const sbSorter = sbb('pageDouble', 'Slide sorter', () => setView('sorter'));
+  const sbFit = sbb('fit', 'Fit slide to window', () => setZoom('fit'));
+  const zoomSlider = h('input', { type: 'range', min: '25', max: '300', step: '5', value: '100', class: 'sb-zoom', 'aria-label': 'Zoom' });
+  const zoomPct = h('button', { class: 'sb-pct', title: 'Fit slide to window' }, 'Fit');
+  zoomSlider.addEventListener('input', () => setZoom(+zoomSlider.value / 100));
+  zoomPct.addEventListener('click', () => setZoom('fit'));
+  statusBar.append(sbThumbs, h('span', { class: 'sb-sep' }), slideInfo, h('span', { class: 'sb-spacer' }),
+    sbNotes, sbNormal, sbSorter, sbb('play', 'Present from current slide', () => present(cur)), h('span', { class: 'sb-sep' }),
+    sbFit, sbb('zoomOut', 'Zoom out', () => setZoom(scale - 0.1)), zoomSlider, sbb('zoomIn', 'Zoom in', () => setZoom(scale + 0.1)), zoomPct);
+  function syncStatus() {
+    slideInfo.textContent = `Slide ${cur + 1} of ${deck.slides.length}`;
+    sbNotes.classList.toggle('on', showNotes && view !== 'sorter');
+    sbThumbs.classList.toggle('on', !wrap.classList.contains('no-thumbs'));
+    sbNormal.classList.toggle('on', view === 'normal');
+    sbSorter.classList.toggle('on', view === 'sorter');
+    sbFit.classList.toggle('on', zoomMode === 'fit');
+    zoomSlider.value = String(Math.round(scale * 100));
+    zoomPct.textContent = zoomMode === 'fit' ? `Fit ${Math.round(scale * 100)}%` : `${Math.round(scale * 100)}%`;
+    for (const [k, b] of Object.entries(viewBtns)) b.classList.toggle('on', k === view);
+  }
+  const viewBtns = {};
   function go(i) {
     endTyping();
     cur = clamp(i, 0, deck.slides.length - 1);
@@ -486,6 +551,13 @@ export async function mount(root, record, app) {
       [tbBtn('bringFront', 'Bring to front', bringFront), tbBtn('sendBack', 'Send to back', sendBack)],
       [tbBtn('alignC', 'Center horizontally on slide', () => centerOn('x'), { text: 'Center across' }), tbBtn('alignJ', 'Center vertically on slide', () => centerOn('y'), { text: 'Center down' })],
       [tbBtn('copy', 'Duplicate box (Ctrl+D)', duplicateBox), tbBtn('trash', 'Delete box (Del)', deleteSelected)],
+    ] },
+    { name: 'View', groups: [
+      [(viewBtns.normal = tbBtn('slides', 'Normal view', () => setView('normal'), { big: true, text: 'Normal' })), (viewBtns.sorter = tbBtn('pageDouble', 'Slide sorter', () => setView('sorter'), { big: true, text: 'Slide Sorter' }))],
+      [tbBtn('text', 'Notes', toggleNotes), tbBtn('sidebar', 'Slides panel', toggleThumbs)],
+      [tbBtn('fit', 'Fit slide to window', () => setZoom('fit'), { big: true, text: 'Fit Slide' })],
+      [tbBtn('zoomIn', 'Zoom in', () => setZoom(scale + 0.1)), tbBtn('zoomOut', 'Zoom out', () => setZoom(scale - 0.1))],
+      [tbBtn('pageSingle', 'Actual size', () => setZoom(1), { big: true, text: '100%' })],
     ] },
     { name: 'Slide Show', groups: [
       [tbBtn('play', 'From beginning (F5)', () => present(0), { big: true, text: 'From Beginning' }), tbBtn('play', 'From current slide (Shift+F5)', () => present(cur), { big: true, text: 'From Current' })],

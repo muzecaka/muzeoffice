@@ -6,7 +6,7 @@ import { icon } from './icons.js';
 import { saveRecord, getRecord, deleteRecord, listRecords, requestPersistence, savePendingFile, takePendingFile } from './storage.js';
 import { TEMPLATES } from './templates.js';
 import * as drive from './drive.js';
-import { initSync, recordChanged, openDriveFile, offerInitialUpload } from './sync.js';
+import { initSync, recordChanged, openDriveFile, saveToDrive, unlinkLocal } from './sync.js';
 
 
 export const KIND_META = {
@@ -116,6 +116,7 @@ async function activateTab(id) {
     tab.mounting ||= (async () => {
       const mod = await loadEditor(record.kind);
       tab.name = record.name;
+      tab.record = record;
       tab.view = await mod.mount(tab.root, record, appApi);
     })();
     try { await tab.mounting; } catch (err) { tab.mounting = null; tab.root.remove(); tab.root = null; throw err; }
@@ -337,7 +338,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
 
 async function renderHome() {
   document.title = 'MuzeOffice';
-  const driveSection = driveCard();
+  const driveSection = driveCard(() => refresh());
   const recentBox = h('div', { class: 'recent' });
   const fileInputDrop = async (files) => {
     if (!files.length) return;
@@ -420,7 +421,24 @@ async function renderHome() {
           { label: 'Rename', icon: icon('text', 16), action: async () => { const n = await promptText('Rename', 'Name', r.name); if (n) { const rec = await getRecord(r.id); rec.name = n.trim() || rec.name; await saveRecord(rec); refresh(); } } },
           { label: 'Duplicate', icon: icon('copy', 16), action: async () => { const rec = await getRecord(r.id); await saveRecord({ ...rec, id: uid(), name: `${rec.name} (copy)` }); refresh(); } },
           '-',
-          { label: 'Delete', icon: icon('trash', 16), action: async () => { if (await confirmBox('Delete file?', r.drive ? `"${r.name}" will be removed from this device. The copy in your Google Drive is kept.` : `"${r.name}" will be permanently removed from this device.`, 'Delete', true)) { await closeTab(r.id); await deleteRecord(r.id); refresh(); } } },
+          ...(drive.state().configured && drive.state().linked ? [{ label: r.drive ? 'Save to Google Drive now' : 'Save to Google Drive', icon: icon('cloud', 16), action: async () => {
+            if (!drive.isConnected()) { try { await drive.connect(); } catch (e) { toast(e.message, 'error'); return; } }
+            const b = busy(`Saving ${r.name} to Google Drive…`);
+            try { await saveToDrive(r.id); toast('Saved to Google Drive', 'success'); } finally { b.close(); refresh(); driveSection.reload(); }
+          } }] : []),
+          '-',
+          { label: 'Delete', icon: icon('trash', 16), action: async () => {
+            let choice;
+            if (r.drive) {
+              choice = await modal({ title: 'Delete file?', body: `"${r.name}" is also saved in your Google Drive.`, actions: [{ label: 'Cancel', value: null }, { label: 'This device only', value: 'local' }, { label: 'Device and Google Drive', danger: true, value: 'all' }] });
+            } else choice = (await confirmBox('Delete file?', `"${r.name}" will be permanently removed from this device.`, 'Delete', true)) ? 'local' : null;
+            if (!choice) return;
+            if (choice === 'all') {
+              try { if (!drive.isConnected()) await drive.connect(); await drive.trash(r.drive.id); } catch (e) { toast(`Could not remove from Drive: ${e.message}`, 'error'); return; }
+            }
+            await closeTab(r.id); await deleteRecord(r.id); refresh(); driveSection.reload();
+            toast(choice === 'all' ? 'Deleted from this device and moved to Google Drive trash' : 'Deleted from this device');
+          } },
         ]);
       });
       recentBox.append(h('div', { class: 'recent-row', onclick: () => { location.hash = `#/edit/${r.id}`; } },
@@ -578,8 +596,7 @@ async function connectDrive() {
     b.update('Preparing your MuzeOffice folder…');
     await drive.ensureFolder();
     b.close();
-    toast('Google Drive connected', 'success');
-    await offerInitialUpload();
+    toast('Google Drive connected. Files you open are saved to Drive automatically.', 'success', 5000);
   } catch (err) {
     console.error(err);
     toast(err.message || 'Could not connect to Google Drive', 'error', 6000);
@@ -595,9 +612,30 @@ const MIME_KIND = (f) => {
   return 'doc';
 };
 
-function driveCard() {
+function driveCard(homeRefresh) {
   const el = h('section', { class: 'drive-card', hidden: !drive.state().configured });
   let files = null;
+  let showAll = false;
+  async function renameDriveFile(f) {
+    const ext = (f.name.match(/\.\w+$/) || [''])[0];
+    const n = await promptText('Rename in Google Drive', 'Name', f.name.replace(/\.\w+$/, ''));
+    if (!n?.trim()) return;
+    try {
+      const res = await drive.rename(f.id, n.trim() + ext);
+      for (const r of await listRecords()) if (r.drive?.id === f.id) { const rec = tabs.find((t) => t.id === r.id)?.record || await getRecord(r.id); rec.name = n.trim(); rec.drive = { ...rec.drive, name: res.name, modifiedTime: res.modifiedTime }; await saveRecord(rec, { touch: false }); window.dispatchEvent(new CustomEvent('muze:renamed', { detail: { id: r.id, name: rec.name } })); }
+      files = null; render(); homeRefresh?.();
+    } catch (e) { toast(`Rename failed: ${e.message}`, 'error'); }
+  }
+  async function removeDriveFile(f) {
+    const ok = await confirmBox('Remove from Google Drive?', `"${f.name}" will be moved to your Google Drive trash (you can restore it from Drive's Trash for 30 days). A copy on this device, if any, is kept and won't be uploaded again unless you choose "Save to Google Drive".`, 'Remove', true);
+    if (!ok) return;
+    try {
+      await drive.trash(f.id);
+      await unlinkLocal(f.id);
+      toast('Moved to Google Drive trash', 'success');
+      files = null; render(); homeRefresh?.();
+    } catch (e) { toast(`Could not remove: ${e.message}`, 'error'); }
+  }
   async function render() {
     const st = drive.state();
     el.hidden = !st.configured;
@@ -619,7 +657,7 @@ function driveCard() {
       return;
     }
     head.append(
-      h('div', { class: 'drive-text' }, h('strong', {}, 'Google Drive'), h('span', {}, `${who} · your files save to Drive automatically`)),
+      h('div', { class: 'drive-text' }, h('strong', {}, 'Google Drive'), h('span', {}, `${who} · files you open are saved to Drive automatically`)),
       h('button', { class: 'btn btn-primary', onclick: async () => { try { for (const f of await drive.pick()) await openDriveFile(f); } catch (e) { toast(e.message, 'error'); } } }, h('span', { html: icon('open', 16) }), h('span', { class: 'btn-text' }, 'Open from Drive')),
       h('button', { class: 'icon-btn', title: 'Refresh', 'aria-label': 'Refresh', html: icon('refresh', 18), onclick: () => { files = null; render(); } }),
       h('button', { class: 'btn', onclick: () => disconnectDrive() }, 'Disconnect'));
@@ -629,14 +667,26 @@ function driveCard() {
       files ||= await drive.listFiles();
       list.replaceChildren();
       if (!files.length) { list.append(h('div', { class: 'muted', style: { padding: '10px 4px' } }, 'No MuzeOffice files in your Drive yet. Create or open a file and it will be saved there.')); return; }
-      for (const f of files.slice(0, 12)) {
+      for (const f of showAll ? files : files.slice(0, 12)) {
         const k = MIME_KIND(f);
         const meta = KIND_META[k] || { icon: 'image', cls: 'k-image' };
-        list.append(h('button', { class: 'drive-file', onclick: () => openDriveFile(f) },
+        const more = h('button', { class: 'icon-btn drive-more', title: 'More actions', 'aria-label': `More actions for ${f.name}`, html: icon('more', 16) });
+        more.addEventListener('click', (e) => {
+          e.stopPropagation();
+          dropdown(more, [
+            { label: 'Open', icon: icon('open', 16), action: () => openDriveFile(f) },
+            { label: 'Rename', icon: icon('text', 16), action: () => renameDriveFile(f) },
+            '-',
+            { label: 'Remove from Google Drive', icon: icon('trash', 16), action: () => removeDriveFile(f) },
+          ]);
+        });
+        list.append(h('div', { class: 'drive-file', role: 'button', tabindex: 0, title: f.name, onclick: () => openDriveFile(f), onkeydown: (e) => { if (e.key === 'Enter') openDriveFile(f); } },
           h('div', { class: `kicon ${meta.cls}`, html: icon(meta.icon, 15) }),
           h('span', { class: 'name' }, f.name),
-          h('span', { class: 'date' }, formatDate(new Date(f.modifiedTime).getTime()))));
+          h('span', { class: 'date' }, formatDate(new Date(f.modifiedTime).getTime())),
+          more));
       }
+      if (files.length > 12) el.append(h('div', { style: { textAlign: 'center', marginTop: '10px' } }, h('button', { class: 'btn', onclick: () => { showAll = !showAll; render(); } }, showAll ? 'Show fewer' : `Show all ${files.length} files`)));
     } catch (err) {
       list.replaceChildren(h('div', { class: 'muted', style: { padding: '10px 4px' } }, err instanceof drive.DriveAuthError ? 'Session expired. Tap Reconnect.' : `Could not load Drive files: ${err.message}`));
     }
@@ -652,7 +702,7 @@ function driveCard() {
 
 // ---------------- boot ----------------
 
-initSync({ loadEditor, openFile, navigate: (id) => { location.hash = `#/edit/${id}`; } });
+initSync({ loadEditor, openFile, navigate: (id) => { location.hash = `#/edit/${id}`; }, openIds: () => tabs.map((t) => t.id), liveRecord: (id) => tabs.find((t) => t.id === id && t.view)?.record, closeTab });
 window.addEventListener('hashchange', route);
 route();
 requestPersistence();

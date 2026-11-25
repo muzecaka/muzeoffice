@@ -276,6 +276,8 @@ dialog.modal::backdrop { background: rgba(15, 17, 23, .5); }
 .drive-file .kicon { width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: #fff; flex: none; }
 .drive-file .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drive-file .date { color: var(--muted); font-size: 12px; }
+.drive-file { cursor: pointer; padding-right: 4px; }
+.drive-more { width: 28px; height: 28px; flex: none; }
 .topbar .spacer { flex: 1; }
 .toolbar {
   display: flex; align-items: center; gap: 2px; padding: 5px 8px; background: var(--surface); border-bottom: 1px solid var(--border);
@@ -386,12 +388,15 @@ dialog.modal::backdrop { background: rgba(15, 17, 23, .5); }
 
 /* ---------- sheet ---------- */
 .sheet-wrap { position: absolute; inset: 0; display: grid; grid-template-rows: auto 1fr auto; }
+.sheet-wrap > .formula-bar { grid-row: 1; }
+.sheet-wrap > .grid-scroll { grid-row: 2; }
+.sheet-wrap > .sheet-tabs { grid-row: 3; }
 .formula-bar { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--border); background: var(--surface); }
 .cell-ref { width: 76px; height: 30px; text-align: center; font-weight: 600; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); flex: none; }
 .formula-input { flex: 1; height: 30px; border: 1px solid var(--border); border-radius: 6px; padding: 0 8px; background: var(--surface); font-family: Consolas, 'Cascadia Mono', monospace; min-width: 0; }
 .grid-scroll { overflow: auto; position: relative; background: #fff; outline: none; }
-.grid { border-collapse: separate; border-spacing: 0; table-layout: fixed; color: #1f2328; font-size: 13px; font-family: Calibri, Carlito, 'Segoe UI', Arial, sans-serif; }
-.grid th, .grid td { height: 24px; border-right: 1px solid #e3e6ec; border-bottom: 1px solid #e3e6ec; padding: 0 5px; white-space: nowrap; overflow: hidden; text-overflow: clip; }
+.grid { border-collapse: separate; border-spacing: 0; table-layout: fixed; color: #1f2328; font-size: calc(13px * var(--zf, 1)); font-family: Calibri, Carlito, 'Segoe UI', Arial, sans-serif; }
+.grid th, .grid td { height: calc(24px * var(--zf, 1)); border-right: 1px solid #e3e6ec; border-bottom: 1px solid #e3e6ec; padding: 0 5px; white-space: nowrap; overflow: hidden; text-overflow: clip; }
 .grid thead th { position: sticky; top: 0; z-index: 2; background: #f3f4f7; color: #5b6475; font-weight: 500; text-align: center; user-select: none; position: sticky; }
 .grid tbody th { position: sticky; left: 0; z-index: 1; background: #f3f4f7; color: #5b6475; font-weight: 500; text-align: center; user-select: none; width: 46px; }
 .grid thead th.corner { left: 0; z-index: 3; width: 46px; }
@@ -402,9 +407,14 @@ dialog.modal::backdrop { background: rgba(15, 17, 23, .5); }
 .grid td.sel { background: #e8ecff; }
 .grid td.active { outline: 2px solid #4f46e5; outline-offset: -2px; background: #fff; }
 .grid td.active.sel { background: #fff; }
+.grid-scroll.no-grid .grid td { border-color: transparent; }
+.grid-scroll.no-headings .grid thead th, .grid-scroll.no-headings .grid tbody th { padding: 0; border: 0; font-size: 0; overflow: hidden; }
+.grid-scroll.no-headings .grid thead th { height: 0; line-height: 0; }
+.grid-scroll.no-headings .col-resize { display: none; }
+.sheet-zoom { display: inline-flex; align-items: center; gap: 2px; margin-left: 10px; flex: none; }
 .col-resize { position: absolute; right: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 4; }
 .cell-editor {
-  position: absolute; z-index: 5; border: 2px solid #4f46e5; padding: 0 4px; font-size: 13px; outline: none; background: #fff; color: #1f2328;
+  position: absolute; z-index: 5; border: 2px solid #4f46e5; padding: 0 4px; font-size: calc(13px * var(--zf, 1)); outline: none; background: #fff; color: #1f2328;
   font-family: Calibri, Carlito, 'Segoe UI', Arial, sans-serif; box-shadow: 0 2px 8px rgba(0, 0, 0, .15);
 }
 .sheet-tabs { display: flex; align-items: center; gap: 2px; padding: 4px 8px; border-top: 1px solid var(--border); background: var(--surface); overflow-x: auto; }
@@ -421,7 +431,8 @@ dialog.modal::backdrop { background: rgba(15, 17, 23, .5); }
 .thumb.active .frame { border-color: var(--slides); }
 .thumb .frame > .slide { transform-origin: 0 0; position: absolute; left: 0; top: 0; pointer-events: none; }
 .thumb.drag-over .frame { border-style: dashed; border-color: var(--accent); }
-.stage-wrap { overflow: auto; background: var(--canvas); display: grid; place-items: center; padding: 20px; position: relative; }
+.stage-wrap { overflow: auto; background: var(--canvas); display: flex; padding: 20px; position: relative; min-height: 0; }
+.stage-wrap > .stage-holder { margin: auto; }
 .stage-holder { position: relative; flex: none; }
 .slide { width: 960px; height: 540px; position: relative; overflow: hidden; background: #fff; color: #1f2328; font-family: Calibri, Carlito, 'Segoe UI', Arial, sans-serif; }
 .stage-holder > .slide { transform-origin: 0 0; box-shadow: 0 4px 20px rgba(0, 0, 0, .18); position: absolute; left: 0; top: 0; }
@@ -439,6 +450,13 @@ dialog.modal::backdrop { background: rgba(15, 17, 23, .5); }
 .handle.nw { left: -7px; top: -7px; cursor: nwse-resize; } .handle.ne { right: -7px; top: -7px; cursor: nesw-resize; }
 .handle.sw { left: -7px; bottom: -7px; cursor: nesw-resize; } .handle.se { right: -7px; bottom: -7px; cursor: nwse-resize; }
 .notes { border-top: 1px solid var(--border); }
+.slides-body .slides-wrap { bottom: 34px; }
+.slide-status { position: absolute; left: 0; right: 0; bottom: 0; height: 34px; display: flex; align-items: center; gap: 4px; padding: 0 10px; background: var(--surface); border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); z-index: 4; overflow-x: auto; scrollbar-width: none; }
+.slides-wrap.no-thumbs, .slides-wrap.sorter-view { grid-template-columns: 1fr; }
+.slides-wrap.no-thumbs .thumbs, .slides-wrap.sorter-view .thumbs { display: none; }
+.sorter { overflow-y: auto; background: var(--canvas); padding: 24px; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 22px 18px; align-content: start; min-height: 0; }
+.sorter .thumb { width: auto; }
+.sorter .thumb .num { width: 22px; font-size: 13px; }
 .present { position: fixed; inset: 0; background: #000; z-index: 700; display: grid; place-items: center; cursor: none; }
 .present .slide { transform-origin: center center; box-shadow: none; position: relative; }
 .present-hint { position: fixed; bottom: 12px; right: 16px; color: #888; font-size: 12px; z-index: 701; }

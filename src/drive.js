@@ -173,6 +173,11 @@ export async function listFiles() {
 
 export const getMeta = (id) => api(`/files/${id}?fields=${FILE_FIELDS}`);
 
+/** Moves a file to the user's Drive trash (restorable from Drive for 30 days). */
+export const trash = (id) => api(`/files/${id}?fields=${FILE_FIELDS}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) });
+
+export const rename = (id, name) => api(`/files/${id}?fields=${FILE_FIELDS}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+
 /** Creates (no id) or updates (id) a file using a resumable upload (works for large files). */
 export async function upload({ id, name, blob, mimeType, parents }) {
   const meta = id ? { name } : { name, mimeType, parents };

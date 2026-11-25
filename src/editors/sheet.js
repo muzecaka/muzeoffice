@@ -5,9 +5,9 @@ import { icon } from '../icons.js';
 import { editorFrame, tbBtn, tbSep, tbSelect, tbColor, tbRow, tbField, nightModeBtn } from './chrome.js';
 import { evaluate, parseLiteral, formatValue, isErr, FErr, addr, parseAddr, colName, colIndex, shiftFormula, FORMATS, dateToSerial, fmtGeneral } from './formula.js';
 
-const ROWH = 24;
+const BASE_ROWH = 24;
 const DEFAULT_W = 100;
-const HEADER_W = 46;
+const BASE_HEADER_W = 46;
 
 export const create = () => ({ sheets: [{ name: 'Sheet1', cells: {}, colWidths: {} }], active: 0 });
 
@@ -230,6 +230,10 @@ export async function mount(root, record, app) {
   const scroller = h('div', { class: 'grid-scroll', tabindex: 0 }, table, cellEditor);
   const tabs = h('div', { class: 'sheet-tabs' });
   const agg = h('span', { class: 'agg' });
+  const zoomSlider = h('input', { type: 'range', min: '50', max: '200', step: '10', value: '100', class: 'sb-zoom', 'aria-label': 'Zoom' });
+  const zoomPct = h('button', { class: 'sb-pct', title: 'Reset zoom to 100%' }, '100%');
+  const zbtn = (ic, title, fn) => { const b = h('button', { class: 'sb-btn', title, 'aria-label': title, html: icon(ic, 16) }); b.addEventListener('click', fn); return b; };
+  const zoomBox = h('span', { class: 'sheet-zoom' }, zbtn('zoomOut', 'Zoom out', () => setZoom(zf - 0.1)), zoomSlider, zbtn('zoomIn', 'Zoom in', () => setZoom(zf + 0.1)), zoomPct);
   const wrap = h('div', { class: 'sheet-wrap' },
     h('div', { class: 'formula-bar' }, cellRef, h('span', { class: 'muted', html: icon('fx', 18) }), fxInput),
     scroller,
@@ -255,7 +259,14 @@ export async function mount(root, record, app) {
   // ---- geometry ----
   const nRows = () => Math.max(200, engine.usedBounds(si).maxR + 60, sel.r2 + 30);
   const nCols = () => Math.max(26, engine.usedBounds(si).maxC + 6, sel.c2 + 4);
-  const colW = (c) => sheet().colWidths?.[c] || DEFAULT_W;
+  // ---- zoom & view options ----
+  const pref = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
+  const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
+  let zf = 1;
+  let showHeadings = pref('muze-sheet-headings', 'on') === 'on';
+  let ROWH = BASE_ROWH;
+  let HEADER_W = showHeadings ? BASE_HEADER_W : 0;
+  const colW = (c) => Math.round((sheet().colWidths?.[c] || DEFAULT_W) * zf);
 
   // ---- rendering ----
   let renderedCols = 0;
@@ -305,7 +316,7 @@ export async function mount(root, record, app) {
         if (s.color) td.style.color = s.color;
         if (s.bg) td.style.background = s.bg;
         if (s.align) td.style.textAlign = s.align;
-        if (s.size) td.style.fontSize = `${s.size}px`;
+        if (s.size) td.style.fontSize = `${s.size * zf}px`;
       }
     }
     return td;
@@ -641,7 +652,7 @@ export async function mount(root, record, app) {
     e.stopPropagation();
     const startX = e.clientX, startW = colW(c);
     const col = colgroup.children[c + 1];
-    const move = (ev) => { const w = Math.max(30, startW + ev.clientX - startX); col.style.width = `${w}px`; sheet().colWidths ||= {}; sheet().colWidths[c] = w; };
+    const move = (ev) => { const w = Math.max(30 * zf, startW + ev.clientX - startX); col.style.width = `${w}px`; sheet().colWidths ||= {}; sheet().colWidths[c] = Math.round(w / zf); };
     const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); renderHead(); renderBody(true); frame.changed(); };
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
@@ -836,6 +847,7 @@ export async function mount(root, record, app) {
         return b;
       }),
       agg,
+      zoomBox,
     );
   }
   function switchSheet(i) {
@@ -955,6 +967,45 @@ export async function mount(root, record, app) {
   if (!deleteBtn.querySelector('.tb-label')) deleteBtn.append(h('span', { class: 'tb-label' }, 'Delete'));
   else deleteBtn.querySelector('.tb-label').textContent = 'Delete';
 
+  function setZoom(z) {
+    zf = Math.min(2, Math.max(0.5, Math.round(z * 10) / 10));
+    ROWH = Math.round(BASE_ROWH * zf);
+    HEADER_W = showHeadings ? Math.round(BASE_HEADER_W * zf) : 0;
+    scroller.style.setProperty('--zf', String(zf));
+    zoomSlider.value = String(Math.round(zf * 100));
+    zoomPct.textContent = `${Math.round(zf * 100)}%`;
+    if (editing) commitEdit();
+    renderHead();
+    renderBody(true);
+  }
+  zoomSlider.addEventListener('input', () => setZoom(+zoomSlider.value / 100));
+  zoomPct.addEventListener('click', () => setZoom(1));
+  const viewState = {
+    grid: pref('muze-sheet-grid', 'on') === 'on',
+    headings: showHeadings,
+    formula: pref('muze-sheet-formula', 'on') === 'on',
+  };
+  const viewBtns = {};
+  function applyView() {
+    scroller.classList.toggle('no-grid', !viewState.grid);
+    scroller.classList.toggle('no-headings', !viewState.headings);
+    wrap.querySelector('.formula-bar').hidden = !viewState.formula;
+    for (const [k, b] of Object.entries(viewBtns)) b.classList.toggle('on', viewState[k]);
+  }
+  function viewToggle(key, title, ic) {
+    const b = tbBtn(ic, title, () => {
+      viewState[key] = !viewState[key];
+      setPref(`muze-sheet-${key}`, viewState[key] ? 'on' : 'off');
+      if (key === 'headings') { showHeadings = viewState.headings; setZoom(zf); }
+      applyView();
+    });
+    viewBtns[key] = b;
+    return b;
+  }
+  async function toggleFullscreen() {
+    try { if (document.fullscreenElement) await document.exitFullscreen(); else await root.requestFullscreen(); } catch { toast('Full screen is not available here'); }
+  }
+
   frame.ribbon([
     { name: 'Home', groups: [
       [tbBtn('undo', 'Undo (Ctrl+Z)', undo), tbBtn('redo', 'Redo (Ctrl+Y)', redo)],
@@ -992,7 +1043,13 @@ export async function mount(root, record, app) {
       [tbBtn('eraser', 'Clear contents', clearSelection), tbBtn('eraser', 'Clear formatting', clearFormats)],
       [tbBtn('trash', 'Delete rows', delRows), tbBtn('trash', 'Delete columns', delCols)],
     ] },
-    { name: 'View', groups: [[nightModeBtn()]] },
+    { name: 'View', groups: [
+      [tbBtn('zoomIn', 'Zoom in', () => setZoom(zf + 0.1)), tbBtn('zoomOut', 'Zoom out', () => setZoom(zf - 0.1))],
+      [tbBtn('pageSingle', 'Actual size', () => setZoom(1), { big: true, text: '100%' })],
+      [viewToggle('grid', 'Gridlines', 'table'), viewToggle('headings', 'Headings (A, B, C / 1, 2, 3)', 'sheet')],
+      [viewToggle('formula', 'Formula bar', 'fx'), tbBtn('fullscreen', 'Full screen', toggleFullscreen)],
+      [nightModeBtn()],
+    ] },
   ]);
   function tbText(label, title, onclick, style) {
     const b = h('button', { class: 'tb', title, 'aria-label': title, type: 'button', style }, label);
@@ -1011,6 +1068,7 @@ export async function mount(root, record, app) {
   }
 
   // ---- go ----
+  applyView();
   render();
   setTimeout(() => { renderBody(true); scroller.focus(); }, 0);
   const ro = new ResizeObserver(() => renderBody());
