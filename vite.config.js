@@ -44,8 +44,33 @@ export default defineConfig({
             },
           },
         ],
+        // Android: lets the installed app appear in the system Share menu (handled in public/share-target.js).
+        share_target: {
+          action: './share-target',
+          method: 'POST',
+          enctype: 'multipart/form-data',
+          params: {
+            title: 'title',
+            text: 'text',
+            url: 'url',
+            files: [{
+              name: 'files',
+              accept: [
+                'application/pdf', '.pdf',
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.docx',
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.xlsx',
+                'application/vnd.ms-excel', '.xls',
+                'application/vnd.oasis.opendocument.spreadsheet', '.ods',
+                'application/vnd.openxmlformats-officedocument.presentationml.presentation', '.pptx',
+                'text/csv', '.csv', 'text/plain', '.txt', 'text/markdown', '.md', 'text/html', '.html',
+                'image/*',
+              ],
+            }],
+          },
+        },
       },
       workbox: {
+        importScripts: ['share-target.js'],
         globPatterns: ['**/*.{js,mjs,css,html,svg,png,ico,woff2}', 'pdfjs/**/*'],
         maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
       },

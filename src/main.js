@@ -35,6 +35,11 @@ async function route() {
   try {
     if (view === 'edit' && id) await openEditor(id);
     else if (view === 'convert') current = await renderConverter();
+    else if (view === 'shared') {
+      history.replaceState(null, '', '#/');
+      current = await renderHome();
+      receiveShared();
+    }
     else current = await renderHome();
   } catch (err) {
     console.error(err);
@@ -89,6 +94,39 @@ export async function openFile(file) {
   } finally {
     b.close();
   }
+}
+
+/** Picks up files/text shared from Android's Share menu (stored by public/share-target.js). */
+async function receiveShared() {
+  let files = [], text = '';
+  try {
+    const cache = await caches.open('muze-share');
+    for (const req of await cache.keys()) {
+      const res = await cache.match(req);
+      if (new URL(req.url).pathname === '/__shared/text') text = await res.text();
+      else {
+        const type = (res.headers.get('content-type') || '').split(';')[0];
+        let name = decodeURIComponent(res.headers.get('x-file-name') || 'shared-file');
+        const extByType = { 'application/pdf': 'pdf', 'text/csv': 'csv', 'text/plain': 'txt', 'text/markdown': 'md', 'text/html': 'html', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/vnd.ms-excel': 'xls', 'application/vnd.oasis.opendocument.spreadsheet': 'ods' };
+        const office = { wordprocessingml: 'docx', spreadsheetml: 'xlsx', presentationml: 'pptx' };
+        const guess = extByType[type] || Object.entries(office).find(([k]) => type.includes(k))?.[1];
+        if (!fileKind(name) && guess) name = `${name.replace(/\.$/, '')}.${guess}`;
+        files.push(new File([await res.blob()], name, { type }));
+      }
+    }
+    await caches.delete('muze-share');
+  } catch (err) {
+    console.error(err);
+  }
+  if (files.length === 1) return openFile(files[0]);
+  if (files.length > 1) { pendingConvertFiles = files; location.hash = '#/convert'; toast(`${files.length} files received — choose what to convert them to`); return; }
+  if (text) {
+    const html = text.split(/\n\s*\n/).map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br>').replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1">$1</a>')}</p>`).join('');
+    const rec = await appApi.createRecord('doc', 'Shared text', { html });
+    location.hash = `#/edit/${rec.id}`;
+    return;
+  }
+  toast('Nothing was received from the share', 'error');
 }
 
 async function newFile(kind, templateKey) {

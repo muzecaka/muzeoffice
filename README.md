@@ -39,6 +39,8 @@ npm run preview    # serve the production build at http://localhost:4173
 
 `dist/` is a static site. Host it on any static host over **HTTPS**, which is required for installation and offline use. Netlify, Vercel, Cloudflare Pages, GitHub Pages or your own server all work. Once a user opens it, the browser offers **Install**. The installed desktop app can also open PDF, Word, Excel and PowerPoint files directly from the file manager ("Open with").
 
+On **Android**, the installed app appears in the system **Share** menu. Sharing one file opens it in the right editor, sharing several files opens the Converter, and sharing text or a link creates a document (`public/share-target.js`). iOS doesn't allow web apps to receive shares.
+
 To host under a sub-path (for example `https://example.com/office/`), add `base: '/office/'` to `vite.config.js`.
 
 ## How it works
