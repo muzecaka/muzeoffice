@@ -3,7 +3,7 @@
 
 import { h, uid, readAs, pickFiles, blobToDataURL, loadImage, dataURLToBytes, dropdown, modal, toast, busy, sanitizeFileName, clamp, debounce, promptText, downloadBlob, confirmBox } from '../util.js';
 import { icon } from '../icons.js';
-import { editorFrame, tbBtn, tbSep, tbSelect, tbColor } from './chrome.js';
+import { editorFrame, tbBtn, tbSep, tbSelect, tbColor, tbRow, tbField } from './chrome.js';
 
 export const create = () => { throw new Error('Open a PDF to edit it'); };
 
@@ -707,10 +707,11 @@ export async function mount(root, record, app) {
       const { PDFDocument } = await import('pdf-lib');
       const doc = await PDFDocument.load(data.bytes, { ignoreEncryption: true });
       formFields = doc.getForm().getFields();
-      if (formFields.length) { formBtn.hidden = false; toast(`This PDF has ${formFields.length} form field(s). Use "Fill form" to complete them.`); }
+      if (formFields.length) { formBtn.classList.add('on'); toast(`This PDF has ${formFields.length} form field(s). Use "Fill form" to complete them.`); }
     } catch { /* not a form */ }
   })();
   async function fillForm() {
+    if (!formFields.length) { toast('This PDF has no fillable form fields. Use Add Text to type on it instead.'); return; }
     const { PDFDocument, PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList } = await import('pdf-lib');
     const doc = await PDFDocument.load(data.bytes, { ignoreEncryption: true });
     const form = doc.getForm();
@@ -795,13 +796,13 @@ export async function mount(root, record, app) {
 
   // ---------- toolbar ----------
   const toolBtns = {};
-  const toolBtn = (key, ic, title) => { const b = tbBtn(ic, title, () => setTool(key)); toolBtns[key] = b; return b; };
+  const toolBtn = (key, ic, title, opts) => { const b = tbBtn(ic, title, () => setTool(key), opts); (toolBtns[key] ||= []).push(b); return b; };
   let redactTipShown = false;
   function setTool(t) {
     if (t === 'redact' && !redactTipShown) { redactTipShown = true; toast('Drag over sensitive content. When you download, redacted pages are flattened so the content is permanently removed.', 'info', 6000); }
     tool = t;
     pendingImage = null;
-    for (const [k, b] of Object.entries(toolBtns)) b.classList.toggle('on', k === t);
+    for (const [k, list] of Object.entries(toolBtns)) for (const b of list) b.classList.toggle('on', k === t);
     pagesBox.className = `pdf-pages pdf-tool-${t}`;
   }
   const pagesBtn = tbBtn('file', 'Page tools', () => dropdown(pagesBtn, [
@@ -814,34 +815,77 @@ export async function mount(root, record, app) {
     { label: 'Extract pages…', icon: icon('download', 16), action: extractDialog },
     { label: 'Split into single pages', icon: icon('scissors', 16), action: splitAll },
   ]), { text: 'Pages' });
-  const formBtn = tbBtn('form', 'Fill form fields', fillForm, { text: 'Fill form' });
-  formBtn.hidden = true;
-  const colorPick = tbColor('A', 'Color', color, (v) => { color = v; const a = getSelectedAnn(); if (a) { if (a.type === 'text' || a.type === 'ink') a.color = v; else if (a.stroke) a.stroke = v; renderAnnots(getSelectedPage()); changed(); } });
+  const formBtn = tbBtn('form', 'Fill form fields', fillForm, { text: 'Fill Form' });
+  const colorPick = tbColor('A', 'Text color', color, (v) => { color = v; const a = getSelectedAnn(); if (a) { if (a.type === 'text' || a.type === 'ink') a.color = v; else if (a.stroke) a.stroke = v; renderAnnots(getSelectedPage()); changed(); } });
   const sizeSel = tbSelect([8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64].map(String), 'Text size', (v) => { textSize = +v; const a = getSelectedAnn(); if (a?.type === 'text') { a.size = textSize; renderAnnots(getSelectedPage()); changed(); } }, String(textSize));
   const widthSel = tbSelect([1, 2, 3, 4, 6, 8, 12].map((n) => ({ value: String(n), label: `${n}px` })), 'Line width', (v) => { strokeW = +v; const a = getSelectedAnn(); if (a && (a.type === 'ink' || a.stroke)) { a.width = strokeW; renderAnnots(getSelectedPage()); changed(); } }, String(strokeW));
 
-  frame.toolbar.append(
-    tbBtn('undo', 'Undo (Ctrl+Z)', undo), tbBtn('redo', 'Redo (Ctrl+Y)', redo), tbSep(),
-    toolBtn('select', 'cursor', 'Select & move'),
-    toolBtn('edittext', 'text', 'Edit existing text: click a line in the PDF'),
-    toolBtn('text', 'plus', 'Add text'),
-    toolBtn('highlight', 'highlight', 'Highlight'),
-    toolBtn('whiteout', 'eraser', 'White-out: hides content visually (the original stays in the file; use Redact for sensitive info)'),
-    toolBtn('redact', 'shield', 'Redact: permanently removes content (the page is flattened when you download)'),
-    toolBtn('rect', 'square', 'Rectangle'),
-    toolBtn('draw', 'pen', 'Draw'),
-    tbBtn('sign', 'Sign', signatureDialog, { text: 'Sign' }),
-    tbBtn('image', 'Add image', insertImage),
-    tbSep(),
-    colorPick, sizeSel, widthSel,
-    tbBtn('trash', 'Delete selected (Del)', () => deleteSelected()),
-    tbSep(),
-    pagesBtn, formBtn,
-    tbSep(),
-    tbBtn('zoomOut', 'Zoom out', () => setZoom(zoom / 1.2)), zoomLabel, tbBtn('zoomIn', 'Zoom in', () => setZoom(zoom * 1.2)),
-    tbBtn('fit', 'Fit width', () => setZoom(fitWidth())),
-  );
-  toolBtns.edittext.append(h('span', { class: 'tb-label' }, 'Edit text'));
+  const T = {
+    select: ['cursor', 'Select: click to select and move added items'],
+    edittext: ['text', 'Edit Text: click a line in the PDF to change it'],
+    text: ['plus', 'Add Text: click where the text should go'],
+    highlight: ['highlight', 'Highlight: drag over text'],
+    whiteout: ['eraser', 'White-out: hides content visually (the original stays in the file; use Redact for sensitive info)'],
+    redact: ['shield', 'Redact: permanently removes content (the page is flattened when you download)'],
+    rect: ['square', 'Rectangle'],
+    draw: ['pen', 'Draw: freehand pen'],
+  };
+  const tl = (key, opts) => toolBtn(key, T[key][0], T[key][1], opts);
+  const convertTo = (ext, label) => () => frame.runExport(convertExport(ext, label));
+  const movePage = (d) => { const i = current; const j = i + d; if (j < 0 || j >= data.pages.length) return; const [pg] = data.pages.splice(i, 1); data.pages.splice(j, 0, pg); current = j; changed(true); };
+  const zoomGroup = () => [tbRow(tbBtn('zoomOut', 'Zoom out', () => setZoom(zoom / 1.2), { noLabel: true }), zoomLabel, tbBtn('zoomIn', 'Zoom in', () => setZoom(zoom * 1.2), { noLabel: true })), tbBtn('fit', 'Fit width', () => setZoom(fitWidth()))];
+
+  frame.ribbon([
+    { name: 'Home', groups: [
+      [tbBtn('undo', 'Undo (Ctrl+Z)', undo), tbBtn('redo', 'Redo (Ctrl+Y)', redo)],
+      [tl('select', { big: true }), tl('edittext', { big: true })],
+      [tl('text'), tbBtn('image', 'Add Picture', insertImage)],
+      [tl('highlight'), tl('whiteout')],
+      [tbBtn('sign', 'Sign', signatureDialog, { big: true })],
+      [tbBtn('doc', 'PDF to Word', convertTo('docx', 'Word document'), { big: true, text: 'To Word' })],
+      zoomGroup(),
+    ] },
+    { name: 'Edit', groups: [
+      [tl('edittext', { big: true })],
+      [tl('text'), tbBtn('image', 'Add Picture', insertImage)],
+      [tl('whiteout'), tl('rect')],
+      [tbRow(tbField('Size', sizeSel), colorPick), tbBtn('trash', 'Delete selected (Del)', () => deleteSelected())],
+    ] },
+    { name: 'Page', groups: [
+      [tbBtn('rotate', 'Rotate page right', () => rotatePage(current, 90)), tbBtn('rotateL', 'Rotate page left', () => rotatePage(current, -90))],
+      [tbBtn('rotate', 'Rotate all pages', () => rotateAll(90)), tbBtn('plus', 'Insert blank page', () => insertBlank(current + 1))],
+      [tbBtn('up', 'Move page up', () => movePage(-1)), tbBtn('down', 'Move page down', () => movePage(1))],
+      [tbBtn('trash', 'Delete pages', deleteDialog), tbBtn('copy', 'Extract pages', extractDialog)],
+      [tbBtn('merge', 'Merge: add PDFs or images', mergeFiles, { big: true, text: 'Merge' }), tbBtn('scissors', 'Split into single pages', splitAll, { big: true, text: 'Split' })],
+    ] },
+    { name: 'Comment', groups: [
+      [tl('highlight', { big: true })],
+      [tl('rect'), tl('draw')],
+      [tl('text'), tbBtn('trash', 'Delete selected (Del)', () => deleteSelected())],
+      [tbRow(tbField('Line', widthSel), tbColor('A', 'Pen color', color, (v) => { color = v; colorPick.set(v); }))],
+    ] },
+    { name: 'Fill & Sign', groups: [
+      [tbBtn('sign', 'Sign', signatureDialog, { big: true }), formBtn],
+      [tl('text'), tbBtn('image', 'Add Picture', insertImage)],
+      [tbBtn('check', 'Add tick mark', () => { textSize = 16; setTool('text'); toast('Click where the tick should go, then type ✓ or X'); }, { text: 'Tick / Cross' })],
+    ] },
+    { name: 'Protect', groups: [
+      [tl('redact', { big: true })],
+      [tl('whiteout')],
+    ] },
+    { name: 'Convert', groups: [
+      [tbBtn('doc', 'PDF to Word', convertTo('docx', 'Word document'), { big: true, text: 'To Word' }),
+        tbBtn('slides', 'PDF to PowerPoint', convertTo('pptx', 'PowerPoint'), { big: true, text: 'To PowerPoint' }),
+        tbBtn('sheet', 'PDF to Excel', convertTo('xlsx', 'Excel'), { big: true, text: 'To Excel' }),
+        tbBtn('image', 'PDF to images', convertTo('png', 'Images (PNG)'), { big: true, text: 'To Images' }),
+        tbBtn('text', 'PDF to text', convertTo('txt', 'Plain text'), { big: true, text: 'To Text' })],
+    ] },
+    { name: 'View', groups: [
+      zoomGroup(),
+      [tbBtn('fit', 'Actual size', () => setZoom(1), { big: true, text: '100%' })],
+    ] },
+  ]);
+  formBtn.classList.add('tb-big');
   setTool('select');
 
   function getSelectedPage() { return selected && data.pages.find((p) => p.id === selected.pageId); }

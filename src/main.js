@@ -1,5 +1,5 @@
 import './styles.css';
-import { registerSW } from 'virtual:pwa-register';
+import { Workbox } from 'workbox-window';
 import { h, $, uid, toast, busy, modal, pickFiles, fileKind, baseName, extOf, ACCEPT, formatDate, dropdown, promptText, confirmBox, downloadBlob, escapeHtml, isChunkError, handleStale } from './util.js';
 import { icon } from './icons.js';
 import { saveRecord, getRecord, deleteRecord, listRecords, requestPersistence, savePendingFile, takePendingFile } from './storage.js';
@@ -48,6 +48,7 @@ window.addEventListener('unhandledrejection', (e) => { if (isChunkError(e.reason
 
 async function route() {
   try { await current?.flush?.(); } catch { /* ignore */ }
+  if (updateReady && !location.hash.startsWith('#/edit/')) { location.reload(); return; }
   current?.destroy?.();
   current = null;
   const hash = location.hash.replace(/^#\/?/, '');
@@ -56,6 +57,11 @@ async function route() {
   try {
     if (view === 'edit' && id) await openEditor(id);
     else if (view === 'convert') current = await renderConverter();
+    else if (view === 'share-retry') {
+      history.replaceState(null, '', '#/');
+      current = await renderHome();
+      toast('MuzeOffice just updated. Please share your file again.', 'info', 7000);
+    }
     else if (view === 'shared') {
       history.replaceState(null, '', '#/');
       current = await renderHome();
@@ -455,13 +461,27 @@ document.addEventListener('drop', (e) => {
   if (f) openFile(f);
 });
 
-const updateSW = registerSW({
-  onNeedRefresh() {
-    modal({
-      title: 'Update available',
-      body: 'A new version of MuzeOffice is ready. Reload to update? Your files are saved.',
-      actions: [{ label: 'Later', value: false }, { label: 'Reload', primary: true, value: true }],
-    }).then((ok) => { if (ok) updateSW(true); });
-  },
-  onOfflineReady() { toast('MuzeOffice is ready to work offline', 'success'); },
-});
+// ---------------- updates ----------------
+// New versions activate immediately (so features like Android sharing work right away).
+// The page reloads into the new version on the home screen; inside an editor we never
+// reload on our own: an "Update ready" button appears instead.
+let updateReady = false;
+function onUpdateActivated() {
+  if (!location.hash.startsWith('#/edit/')) { location.reload(); return; }
+  updateReady = true;
+  window.__muzeUpdateReady = true;
+  window.dispatchEvent(new CustomEvent('muze:update-ready'));
+}
+window.addEventListener('muze:reload', () => location.reload());
+
+if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  const wb = new Workbox(`${import.meta.env.BASE_URL}sw.js`, { scope: import.meta.env.BASE_URL });
+  wb.addEventListener('activated', (e) => {
+    if (e.isUpdate || e.isExternal) onUpdateActivated();
+    else toast('MuzeOffice is ready to work offline', 'success');
+  });
+  wb.register().catch((err) => console.warn('Service worker registration failed', err));
+  const check = () => wb.update().catch(() => {});
+  setInterval(check, 30 * 60 * 1000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
+}

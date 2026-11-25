@@ -30,8 +30,8 @@ function tx(mode, fn) {
 }
 
 /** record: { id, name, kind: 'doc'|'sheet'|'slides'|'pdf', data, updated } */
-export function saveRecord(record) {
-  record.updated = Date.now();
+export function saveRecord(record, { touch = true } = {}) {
+  if (touch || !record.updated) record.updated = Date.now();
   return tx('readwrite', (s) => s.put(record));
 }
 
@@ -56,7 +56,7 @@ export async function takePendingFile() {
 export async function listRecords() {
   const all = (await tx('readonly', (s) => s.getAll()) || []).filter((r) => r.id !== PENDING);
   return all
-    .map(({ id, name, kind, updated }) => ({ id, name, kind, updated }))
+    .map(({ id, name, kind, updated, drive, sync }) => ({ id, name, kind, updated, drive, sync }))
     .sort((a, b) => b.updated - a.updated);
 }
 

@@ -2,7 +2,7 @@
 
 import { h, uid, readAs, pickFiles, blobToDataURL, loadImage, dropdown, modal, toast, sanitizeFileName, clamp, debounce } from '../util.js';
 import { icon } from '../icons.js';
-import { editorFrame, tbBtn, tbSep, tbSelect, tbColor } from './chrome.js';
+import { editorFrame, tbBtn, tbSep, tbSelect, tbColor, tbRow, tbField } from './chrome.js';
 import { THEMES, newDeck, newSlide, renderSlide, elementNode, deckToPptx, deckToPdf, slidesToCanvases, irToDeck, deckToIR } from './slides-render.js';
 import { sanitizeHtml } from './word.js';
 
@@ -52,7 +52,7 @@ export async function mount(root, record, app) {
   const center = h('div', { style: { display: 'grid', gridTemplateRows: '1fr auto', minHeight: '0', minWidth: '0' } }, stageWrap, notes);
   const wrap = h('div', { class: 'slides-wrap' }, thumbs, center);
 
-  const presentBtn = h('button', { class: 'btn', onclick: () => present(cur) }, h('span', { html: icon('play', 16) }), h('span', {}, 'Present'));
+  const presentBtn = h('button', { class: 'btn', onclick: () => present(cur) }, h('span', { html: icon('play', 16) }), h('span', { class: 'btn-text' }, 'Present'));
   const frame = editorFrame(root, record, app, {
     getData: () => deck,
     exports: [
@@ -398,7 +398,7 @@ export async function mount(root, record, app) {
     { label: 'Two columns', action: () => addSlide('two-col') },
     { label: 'Section header', action: () => addSlide('section') },
     { label: 'Blank', action: () => addSlide('blank') },
-  ]), { text: 'Slide' });
+  ]), { text: 'New Slide' });
   const shapeBtn = tbBtn('square', 'Shapes', () => dropdown(shapeBtn, [
     { label: 'Rectangle', icon: icon('square', 16), action: () => addElement({ type: 'shape', shape: 'rect', x: 380, y: 200, w: 200, h: 120, fill: theme().accent, color: '#ffffff', html: '', fontSize: 20, align: 'center', valign: 'middle' }) },
     { label: 'Rounded rectangle', icon: icon('square', 16), action: () => addElement({ type: 'shape', shape: 'round', x: 380, y: 200, w: 200, h: 120, fill: theme().accent, color: '#ffffff', html: '', fontSize: 20, align: 'center', valign: 'middle' }) },
@@ -415,10 +415,10 @@ export async function mount(root, record, app) {
     } else patchSelected({ fontSize: +v, html: (elOf(selected)?.html || '').replace(/font-size:[^;"]+;?/g, '') });
   }, '24');
   const themeSel = tbSelect(Object.entries(THEMES).map(([value, t]) => ({ value, label: `Theme: ${t.name}` })), 'Theme', applyTheme, deck.theme || 'clean');
-  const textColor = tbColor('A', 'Text color', '#1f2328', (v) => format('foreColor', v, { color: v }));
-  const fillColor = tbColor(icon('palette', 16), 'Fill color of shape / box', '#4f46e5', (v) => patchSelected({ fill: v }));
-  const bgColor = tbColor(icon('image', 16), 'Slide background', '#ffffff', (v) => { slide().bg = v; renderStage(); changed(); });
-  const valignBtn = tbBtn('alignJ', 'Vertical alignment', () => dropdown(valignBtn, [
+  const textColor = tbColor('A', 'Font color', '#1f2328', (v) => format('foreColor', v, { color: v }));
+  const fillColor = tbColor(icon('palette', 16), 'Shape fill', '#4f46e5', (v) => patchSelected({ fill: v }));
+  const bgColor = tbColor(icon('image', 16), 'Background', '#ffffff', (v) => { slide().bg = v; renderStage(); changed(); });
+  const valignBtn = tbBtn('alignJ', 'Vertical align', () => dropdown(valignBtn, [
     { label: 'Top', action: () => patchSelected({ valign: 'top' }) },
     { label: 'Middle', action: () => patchSelected({ valign: 'middle' }) },
     { label: 'Bottom', action: () => patchSelected({ valign: 'bottom' }) },
@@ -442,31 +442,55 @@ export async function mount(root, record, app) {
     });
   }
 
-  frame.toolbar.append(
-    tbBtn('undo', 'Undo (Ctrl+Z)', undo), tbBtn('redo', 'Redo (Ctrl+Y)', redo), tbSep(),
-    newBtn, tbBtn('copy', 'Duplicate slide', () => duplicateSlide()), tbBtn('trash', 'Delete slide', () => deleteSlide()), tbSep(),
-    tbBtn('text', 'Text box', () => { const el = addElement({ type: 'text', x: 280, y: 220, w: 400, h: 80, html: '<div>Text</div>', fontSize: 24, color: theme().text, font: theme().font, valign: 'top' }); startTyping(el); document.execCommand('selectAll'); }, { text: 'Text' }),
-    tbBtn('image', 'Image', insertImage),
-    shapeBtn,
-    tbBtn('table', 'Table', () => editTable(null)),
-    tbSep(),
-    sizeSel, bBtn, iBtn, uBtn, textColor,
-    tbBtn('alignL', 'Align left', () => format('justifyLeft', null, { align: 'left' })),
-    tbBtn('alignC', 'Center', () => format('justifyCenter', null, { align: 'center' })),
-    tbBtn('alignR', 'Align right', () => format('justifyRight', null, { align: 'right' })),
-    valignBtn,
-    tbBtn('list', 'Bullets', () => {
-      if (typing) format('insertUnorderedList');
-      else { const el = selected && elOf(selected); if (!el?.html) return; const isList = /^<ul>/.test(el.html); el.html = isList ? el.html.replace(/<\/?ul>/g, '').replace(/<li[^>]*>/g, '<div>').replace(/<\/li>/g, '</div>') : `<ul>${el.html.replace(/<div[^>]*>/g, '<li>').replace(/<\/div>/g, '</li>')}</ul>`; if (!/<li>/.test(el.html)) el.html = `<ul><li>${el.html.replace(/<\/?ul>/g, '')}</li></ul>`; syncNode(el); changed(); }
-    }),
-    tbSep(),
-    fillColor,
-    tbBtn('bringFront', 'Bring to front', () => { const el = selected && elOf(selected); if (!el) return; slide().elements = [...slide().elements.filter((e) => e !== el), el]; renderStage(); changed(); }),
-    tbBtn('sendBack', 'Send to back', () => { const el = selected && elOf(selected); if (!el) return; slide().elements = [el, ...slide().elements.filter((e) => e !== el)]; renderStage(); changed(); }),
-    tbBtn('trash', 'Delete selected box (Del)', deleteSelected),
-    tbSep(),
-    bgColor, themeSel,
-  );
+  const addTextBox = () => { const el = addElement({ type: 'text', x: 280, y: 220, w: 400, h: 80, html: '<div>Text</div>', fontSize: 24, color: theme().text, font: theme().font, valign: 'top' }); startTyping(el); document.execCommand('selectAll'); };
+  const bulletsToggle = () => {
+    if (typing) format('insertUnorderedList');
+    else { const el = selected && elOf(selected); if (!el?.html) return; const isList = /^<ul>/.test(el.html); el.html = isList ? el.html.replace(/<\/?ul>/g, '').replace(/<li[^>]*>/g, '<div>').replace(/<\/li>/g, '</div>') : `<ul>${el.html.replace(/<div[^>]*>/g, '<li>').replace(/<\/div>/g, '</li>')}</ul>`; if (!/<li>/.test(el.html)) el.html = `<ul><li>${el.html.replace(/<\/?ul>/g, '')}</li></ul>`; syncNode(el); changed(); }
+  };
+  const bringFront = () => { const el = selected && elOf(selected); if (!el) { toast('Select a box on the slide first'); return; } slide().elements = [...slide().elements.filter((e) => e !== el), el]; renderStage(); changed(); };
+  const sendBack = () => { const el = selected && elOf(selected); if (!el) { toast('Select a box on the slide first'); return; } slide().elements = [el, ...slide().elements.filter((e) => e !== el)]; renderStage(); changed(); };
+  const centerOn = (axis) => { const el = selected && elOf(selected); if (!el) { toast('Select a box on the slide first'); return; } if (axis === 'x') el.x = Math.round((W - el.w) / 2); else el.y = Math.round((H - el.h) / 2); syncNode(el); changed(); };
+  const duplicateBox = () => { const el = selected && elOf(selected); if (!el) { toast('Select a box on the slide first'); return; } const c = structuredClone(el); c.x += 20; c.y += 20; addElement(c); };
+  const bgAll = () => { const bg = slide().bg; deck.slides.forEach((s) => { s.bg = bg; }); renderAll(); changed(); toast('Background applied to all slides'); };
+  newBtn.classList.add('tb-big');
+  shapeBtn.classList.add('tb-big');
+  const themeBtn = (key, t) => {
+    const b = tbBtn(null, `Theme: ${t.name}`, () => applyTheme(key), { text: t.name });
+    b.prepend(h('span', { style: { width: '18px', height: '18px', borderRadius: '4px', background: t.bg, border: `3px solid ${t.accent}`, flex: 'none' } }));
+    return b;
+  };
+  const themeKeys = Object.entries(THEMES);
+
+  frame.ribbon([
+    { name: 'Home', groups: [
+      [tbBtn('undo', 'Undo (Ctrl+Z)', undo), tbBtn('redo', 'Redo (Ctrl+Y)', redo)],
+      [newBtn, tbBtn('copy', 'Duplicate slide', () => duplicateSlide()), tbBtn('trash', 'Delete slide', () => deleteSlide())],
+      [tbRow(tbField('Size', sizeSel)), tbRow(bBtn, iBtn, uBtn, textColor)],
+      [tbRow(tbBtn('alignL', 'Align left', () => format('justifyLeft', null, { align: 'left' }), { noLabel: true }),
+        tbBtn('alignC', 'Center', () => format('justifyCenter', null, { align: 'center' }), { noLabel: true }),
+        tbBtn('alignR', 'Align right', () => format('justifyRight', null, { align: 'right' }), { noLabel: true })),
+      tbRow(tbBtn('list', 'Bullets', bulletsToggle), valignBtn)],
+      [fillColor, tbBtn('trash', 'Delete selected box (Del)', deleteSelected, { text: 'Delete box' })],
+    ] },
+    { name: 'Insert', groups: [
+      [tbBtn('plus', 'New slide (title and content)', () => addSlide('title-content'), { big: true, text: 'New Slide' })],
+      [tbBtn('text', 'Text box', addTextBox, { big: true, text: 'Text Box' }), tbBtn('image', 'Picture', insertImage, { big: true }), shapeBtn, tbBtn('table', 'Table', () => editTable(null), { big: true })],
+    ] },
+    { name: 'Design', groups: [
+      [...themeKeys.slice(0, 2).map(([k, t]) => themeBtn(k, t))],
+      [...themeKeys.slice(2, 4).map(([k, t]) => themeBtn(k, t))],
+      [...themeKeys.slice(4, 6).map(([k, t]) => themeBtn(k, t))],
+      [bgColor, tbBtn('image', 'Apply background to all slides', bgAll, { text: 'Apply to all' })],
+    ] },
+    { name: 'Arrange', groups: [
+      [tbBtn('bringFront', 'Bring to front', bringFront), tbBtn('sendBack', 'Send to back', sendBack)],
+      [tbBtn('alignC', 'Center horizontally on slide', () => centerOn('x'), { text: 'Center across' }), tbBtn('alignJ', 'Center vertically on slide', () => centerOn('y'), { text: 'Center down' })],
+      [tbBtn('copy', 'Duplicate box (Ctrl+D)', duplicateBox), tbBtn('trash', 'Delete box (Del)', deleteSelected)],
+    ] },
+    { name: 'Slide Show', groups: [
+      [tbBtn('play', 'From beginning (F5)', () => present(0), { big: true, text: 'From Beginning' }), tbBtn('play', 'From current slide (Shift+F5)', () => present(cur), { big: true, text: 'From Current' })],
+    ] },
+  ]);
 
   function updateToolbar() {
     const el = selected && elOf(selected);

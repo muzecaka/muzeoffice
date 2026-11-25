@@ -2,7 +2,7 @@
 
 import { h, toast, dropdown, promptText, confirmBox, modal, sanitizeFileName, clamp } from '../util.js';
 import { icon } from '../icons.js';
-import { editorFrame, tbBtn, tbSep, tbSelect, tbColor } from './chrome.js';
+import { editorFrame, tbBtn, tbSep, tbSelect, tbColor, tbRow, tbField } from './chrome.js';
 import { evaluate, parseLiteral, formatValue, isErr, FErr, addr, parseAddr, colName, colIndex, shiftFormula, FORMATS, dateToSerial, fmtGeneral } from './formula.js';
 
 const ROWH = 24;
@@ -890,7 +890,7 @@ export async function mount(root, record, app) {
     st[prop] = b;
     return b;
   };
-  const alignBtn = (a, ic, title) => { const b = tbBtn(ic, title, () => styleSelection({ align: sheet().cells[addr(active.r, active.c)]?.s?.align === a ? undefined : a })); st[`align-${a}`] = b; return b; };
+  const alignBtn = (a, ic, title) => { const b = tbBtn(ic, title, () => styleSelection({ align: sheet().cells[addr(active.r, active.c)]?.s?.align === a ? undefined : a }), { noLabel: true }); st[`align-${a}`] = b; return b; };
   const fmtSel = tbSelect(FORMATS, 'Number format', (v) => { styleSelection({ fmt: v || undefined }); scroller.focus(); }, '');
   fmtSel.style.width = '130px';
   const sizeSel = tbSelect(['', '10', '11', '12', '13', '14', '16', '18', '20', '24', '28', '32'].map((v) => ({ value: v, label: v || 'Size' })), 'Font size', (v) => { styleSelection({ size: v ? +v : undefined }); scroller.focus(); }, '');
@@ -902,37 +902,97 @@ export async function mount(root, record, app) {
     { label: 'Insert row below', action: () => shiftCells('row', sel.r2 + 1, 1) },
     { label: 'Insert column left', action: () => shiftCells('col', sel.c1, 1) },
     { label: 'Insert column right', action: () => shiftCells('col', sel.c2 + 1, 1) },
-  ]), { text: 'Insert' });
+  ]), { text: 'Insert', big: true });
   const deleteBtn = tbBtn('trash', 'Delete rows / columns', () => dropdown(deleteBtn, [
     { label: `Delete row${sel.r2 > sel.r1 ? 's' : ''} ${sel.r1 + 1}${sel.r2 > sel.r1 ? `–${sel.r2 + 1}` : ''}`, action: () => shiftCells('row', sel.r2 + 1, -(sel.r2 - sel.r1 + 1)) },
     { label: `Delete column${sel.c2 > sel.c1 ? 's' : ''} ${colName(sel.c1)}${sel.c2 > sel.c1 ? `–${colName(sel.c2)}` : ''}`, action: () => shiftCells('col', sel.c2 + 1, -(sel.c2 - sel.c1 + 1)) },
     { label: 'Clear contents', action: clearSelection },
     { label: 'Clear formatting', action: () => setCells(selectionKeys(true).filter((k) => sheet().cells[k]?.s).map((key) => ({ key, after: { v: sheet().cells[key].v } }))) },
-  ]));
+  ]), { big: true, text: 'Delete' });
   const sortBtn = tbBtn('sort', 'Sort', () => dropdown(sortBtn, [
     { label: `Sort A → Z by column ${colName(active.c)}`, action: () => sortBy(false) },
     { label: `Sort Z → A by column ${colName(active.c)}`, action: () => sortBy(true) },
   ]));
-  const fnBtn = tbText('Σ', 'AutoSum', autoSum, { fontSize: '17px', fontWeight: 600 });
-  const helpBtn = tbBtn('fx', 'Functions', () => modal({
+    const helpBtn = tbBtn('fx', 'All functions', () => modal({
     title: 'Supported functions', wide: true,
     body: h('div', { style: { lineHeight: 1.7, fontSize: '13px' } },
       h('p', {}, 'Start a cell with = to write a formula, for example =SUM(A1:A10) or =IF(B2>100,"High","Low"). You can reference other sheets, like =Sheet2!A1. While typing a formula, click cells to insert their references.'),
       h('code', {}, 'SUM AVERAGE MIN MAX COUNT COUNTA COUNTBLANK COUNTIF COUNTIFS SUMIF SUMIFS AVERAGEIF PRODUCT MEDIAN STDEV SUMPRODUCT ROUND ROUNDUP ROUNDDOWN INT MOD ABS SQRT POWER CEILING FLOOR LN LOG LOG10 EXP PI RAND RANDBETWEEN IF IFERROR IFNA AND OR NOT ISBLANK ISNUMBER ISTEXT ISERROR LEN UPPER LOWER PROPER TRIM LEFT RIGHT MID CONCAT CONCATENATE TEXTJOIN SUBSTITUTE REPLACE REPT FIND SEARCH VALUE TEXT EXACT TODAY NOW DATE YEAR MONTH DAY WEEKDAY DAYS VLOOKUP HLOOKUP INDEX MATCH CHOOSE ROWS COLUMNS')),
   }));
 
-  frame.toolbar.append(
-    tbBtn('undo', 'Undo (Ctrl+Z)', undo), tbBtn('redo', 'Redo (Ctrl+Y)', redo), tbSep(),
-    fmtSel, sizeSel, tbSep(),
-    tgl('b', 'B', 'Bold (Ctrl+B)', { fontWeight: 800 }),
-    tgl('i', 'I', 'Italic (Ctrl+I)', { fontStyle: 'italic', fontFamily: 'Georgia, serif' }),
-    tgl('u', 'U', 'Underline (Ctrl+U)', { textDecoration: 'underline' }),
-    colorBtn, fillBtn, tbSep(),
-    alignBtn('left', 'alignL', 'Align left'), alignBtn('center', 'alignC', 'Center'), alignBtn('right', 'alignR', 'Align right'), tbSep(),
-    insertBtn, deleteBtn, tbSep(),
-    sortBtn, fnBtn, helpBtn,
-    tbBtn('search', 'Find (Ctrl+F)', find),
-  );
+  const quickFn = (name) => {
+    if (sel.r2 > sel.r1 && sel.c1 === sel.c2) {
+      const target = { r: sel.r2 + 1, c: sel.c1 };
+      setValue(target.r, target.c, `=${name}(${addr(sel.r1, sel.c1)}:${addr(sel.r2, sel.c2)})`);
+      moveTo(target.r, target.c);
+    } else if (sel.c2 > sel.c1 && sel.r1 === sel.r2) {
+      const target = { r: sel.r1, c: sel.c2 + 1 };
+      setValue(target.r, target.c, `=${name}(${addr(sel.r1, sel.c1)}:${addr(sel.r2, sel.c2)})`);
+      moveTo(target.r, target.c);
+    } else {
+      startEdit(`=${name}(`);
+    }
+  };
+  const copyCells = async (cut) => {
+    const text = copySelection(cut);
+    try { await navigator.clipboard.writeText(text); toast(cut ? 'Cut. Select a cell and paste.' : 'Copied', 'info', 1200); } catch { toast('Use Ctrl+C / Ctrl+X to copy', 'info'); }
+    scroller.focus();
+  };
+  const pasteCells = async () => {
+    try { const t = await navigator.clipboard.readText(); if (t) pasteText(t); } catch { toast('Use Ctrl+V to paste'); }
+    scroller.focus();
+  };
+  const ins = (label, fn, ic = 'plus') => tbBtn(ic, label, () => { fn(); scroller.focus(); });
+  const insRowAbove = () => shiftCells('row', sel.r1, 1);
+  const insRowBelow = () => shiftCells('row', sel.r2 + 1, 1);
+  const insColLeft = () => shiftCells('col', sel.c1, 1);
+  const insColRight = () => shiftCells('col', sel.c2 + 1, 1);
+  const delRows = () => shiftCells('row', sel.r2 + 1, -(sel.r2 - sel.r1 + 1));
+  const delCols = () => shiftCells('col', sel.c2 + 1, -(sel.c2 - sel.c1 + 1));
+  const clearFormats = () => setCells(selectionKeys(true).filter((k) => sheet().cells[k]?.s).map((key) => ({ key, after: { v: sheet().cells[key].v } })));
+  insertBtn.classList.add('tb-big'); deleteBtn.classList.add('tb-big');
+  insertBtn.querySelector('.tb-label').textContent = 'Insert';
+  if (!deleteBtn.querySelector('.tb-label')) deleteBtn.append(h('span', { class: 'tb-label' }, 'Delete'));
+  else deleteBtn.querySelector('.tb-label').textContent = 'Delete';
+
+  frame.ribbon([
+    { name: 'Home', groups: [
+      [tbBtn('undo', 'Undo (Ctrl+Z)', undo), tbBtn('redo', 'Redo (Ctrl+Y)', redo)],
+      [tbBtn('copy', 'Paste (Ctrl+V)', pasteCells, { big: true, text: 'Paste' }), tbBtn('scissors', 'Cut (Ctrl+X)', () => copyCells(true)), tbBtn('copy', 'Copy (Ctrl+C)', () => copyCells(false))],
+      [tbRow(tbField('Size', sizeSel)),
+        tbRow(tgl('b', 'B', 'Bold (Ctrl+B)', { fontWeight: 800 }),
+          tgl('i', 'I', 'Italic (Ctrl+I)', { fontStyle: 'italic', fontFamily: 'Georgia, serif' }),
+          tgl('u', 'U', 'Underline (Ctrl+U)', { textDecoration: 'underline' }),
+          colorBtn, fillBtn)],
+      [tbRow(alignBtn('left', 'alignL', 'Align left'), alignBtn('center', 'alignC', 'Center'), alignBtn('right', 'alignR', 'Align right')),
+        tbRow(tbBtn(null, 'Bold header row', () => { const keep = sel; selectRange(0, 0, 0, Math.max(0, engine.usedBounds(si).maxC)); styleSelection({ b: true, bg: '#e0e7ff' }); sel = keep; paintSelection(); }, { text: 'Header style' }))],
+      [tbField('Number', fmtSel),
+        tbRow(tbBtn(null, 'Currency format', () => styleSelection({ fmt: 'cur:₦' }), { text: '₦' }), tbBtn(null, 'Dollar format', () => styleSelection({ fmt: 'cur:$' }), { text: '$' }),
+          tbBtn(null, 'Percent format', () => styleSelection({ fmt: 'pct' }), { text: '%' }), tbBtn(null, 'Thousands separator', () => styleSelection({ fmt: 'num' }), { text: '1,000' }))],
+      [insertBtn, deleteBtn],
+      [tbBtn(null, 'AutoSum', autoSum, { big: true, text: 'Σ AutoSum' }), sortBtn, tbBtn('search', 'Find (Ctrl+F)', find)],
+    ] },
+    { name: 'Insert', groups: [
+      [ins('Row above', insRowAbove), ins('Row below', insRowBelow)],
+      [ins('Column left', insColLeft), ins('Column right', insColRight)],
+      [tbBtn('sheet', 'New sheet', addSheet, { big: true })],
+      [tbBtn('fx', 'Function', () => startEdit('='), { big: true })],
+    ] },
+    { name: 'Formulas', groups: [
+      [tbBtn(null, 'AutoSum', autoSum, { big: true, text: 'Σ AutoSum' })],
+      [tbBtn(null, 'Sum of selection', () => quickFn('SUM'), { text: 'SUM' }), tbBtn(null, 'Average of selection', () => quickFn('AVERAGE'), { text: 'AVERAGE' })],
+      [tbBtn(null, 'Count numbers', () => quickFn('COUNT'), { text: 'COUNT' }), tbBtn(null, 'Largest value', () => quickFn('MAX'), { text: 'MAX' })],
+      [tbBtn(null, 'Smallest value', () => quickFn('MIN'), { text: 'MIN' }), tbBtn(null, 'If condition', () => startEdit('=IF('), { text: 'IF' })],
+      [tbBtn(null, 'Look up a value', () => startEdit('=VLOOKUP('), { text: 'VLOOKUP' }), tbBtn(null, 'Today\'s date', () => startEdit('=TODAY()'), { text: 'TODAY' })],
+      [helpBtn],
+    ] },
+    { name: 'Data', groups: [
+      [tbBtn('sort', 'Sort A to Z', () => sortBy(false)), tbBtn('sort', 'Sort Z to A', () => sortBy(true))],
+      [tbBtn('search', 'Find (Ctrl+F)', find, { big: true })],
+      [tbBtn('eraser', 'Clear contents', clearSelection), tbBtn('eraser', 'Clear formatting', clearFormats)],
+      [tbBtn('trash', 'Delete rows', delRows), tbBtn('trash', 'Delete columns', delCols)],
+    ] },
+  ]);
   function tbText(label, title, onclick, style) {
     const b = h('button', { class: 'tb', title, 'aria-label': title, type: 'button', style }, label);
     b.addEventListener('mousedown', (e) => e.preventDefault());

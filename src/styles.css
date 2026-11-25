@@ -66,6 +66,7 @@ a { color: var(--accent); }
 .btn-danger { background: var(--danger); border-color: var(--danger); color: #fff; }
 .btn-danger:hover { background: var(--danger); filter: brightness(1.08); }
 .btn:disabled { opacity: .5; cursor: default; }
+.btn-update { border-color: var(--success); color: var(--success); }
 .icon-btn {
   display: inline-flex; align-items: center; justify-content: center;
   width: 34px; height: 34px; border: 0; border-radius: 8px; background: transparent; color: var(--text);
@@ -226,9 +227,38 @@ dialog.modal::backdrop { background: rgba(15, 17, 23, .5); }
 .tb:disabled { opacity: .4; }
 .tb-label { font-size: 13px; }
 .tb-select { height: 30px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); padding: 0 6px; flex: none; }
-.tb-color { position: relative; }
+.tb-color { position: relative; cursor: pointer; }
 .tb-color input[type=color] { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
-.tb-color .swatch { position: absolute; left: 7px; right: 7px; bottom: 4px; height: 3px; border-radius: 2px; }
+.tb-color-glyph { display: inline-flex; flex-direction: column; align-items: center; line-height: 1; gap: 2px; }
+.tb-color .swatch { display: block; width: 16px; height: 3px; border-radius: 2px; }
+
+/* ---------- ribbon (WPS / Office style) ---------- */
+.ribbon { background: var(--surface); border-bottom: 1px solid var(--border); min-width: 0; }
+.ribbon-tabs { display: flex; align-items: flex-end; gap: 2px; padding: 2px 8px 0; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--border); }
+.ribbon-tabs::-webkit-scrollbar { display: none; }
+.rtab {
+  border: 0; background: transparent; padding: 8px 14px 7px; font-size: 14px; font-weight: 500; color: var(--muted);
+  border-bottom: 2px solid transparent; white-space: nowrap; flex: none; display: inline-flex; align-items: center; gap: 6px;
+}
+.rtab:hover { color: var(--text); }
+.rtab.active { color: var(--app, var(--accent)); border-bottom-color: var(--app, var(--accent)); font-weight: 600; }
+.rtab-file { color: var(--text); font-weight: 600; margin-right: 6px; border-radius: 6px 6px 0 0; }
+.rtab-file:hover { background: var(--surface-2); }
+.ribbon-panel { overflow-x: auto; scrollbar-width: thin; }
+.ribbon-pane { display: flex; align-items: stretch; padding: 6px 6px; min-height: 82px; width: max-content; }
+.rgroup {
+  display: grid; grid-auto-flow: column; grid-template-rows: repeat(2, 34px); align-items: center; justify-items: start;
+  gap: 2px 2px; padding: 0 8px; border-right: 1px solid var(--border);
+}
+.rgroup:last-child { border-right: 0; }
+.ribbon .tb { height: 32px; padding: 0 8px; gap: 6px; justify-content: flex-start; }
+.ribbon .tb .tb-label { font-size: 13px; white-space: nowrap; }
+.ribbon .tb-big { grid-row: span 2; height: 70px; flex-direction: column; justify-content: center; gap: 5px; min-width: 60px; padding: 4px 8px; }
+.ribbon .tb-big .tb-label { font-size: 12.5px; }
+.ribbon .tb-select { height: 30px; }
+.tb-field { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.tb-caption { white-space: nowrap; }
+.rgroup-row { display: inline-flex; align-items: center; gap: 2px; }
 .editor-body { min-height: 0; position: relative; overflow: hidden; }
 
 /* ---------- word ---------- */
@@ -351,6 +381,8 @@ dialog.modal::backdrop { background: rgba(15, 17, 23, .5); }
   .hero { grid-template-columns: 1fr; padding: 20px; }
   .hero h1 { font-size: 22px; }
   .save-status { display: none; }
+  .topbar .btn .btn-text { display: none; }
+  .topbar .btn { padding: 0 10px; }
   .home-header .btn .btn-text { display: none; }
   .home-header .btn { padding: 0 10px; }
 }

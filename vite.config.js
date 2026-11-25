@@ -9,7 +9,8 @@ export default defineConfig({
   worker: { format: 'es' },
   plugins: [
     VitePWA({
-      registerType: 'prompt',
+      registerType: 'autoUpdate',
+      injectRegister: false,
       includeAssets: ['icon.svg', 'favicon.ico', 'apple-touch-icon-180x180.png'],
       manifest: {
         name: 'MuzeOffice',
@@ -71,6 +72,9 @@ export default defineConfig({
       },
       workbox: {
         importScripts: ['share-target.js'],
+        skipWaiting: true,
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,mjs,css,html,svg,png,ico,woff2}', 'pdfjs/**/*'],
         maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
       },

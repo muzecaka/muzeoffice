@@ -2,7 +2,7 @@
 
 import { h, $$, readAs, extOf, pickFiles, blobToDataURL, modal, promptText, toast, dropdown, escapeHtml, sanitizeFileName } from '../util.js';
 import { icon } from '../icons.js';
-import { editorFrame, tbBtn, tbSep, tbSelect, tbColor } from './chrome.js';
+import { editorFrame, tbBtn, tbSep, tbSelect, tbColor, tbRow, tbField } from './chrome.js';
 import { htmlToIR, mdToHtml } from '../convert/ir.js';
 
 export const create = () => ({ html: '<h1>Untitled document</h1><p>Start typing here…</p>' });
@@ -123,13 +123,13 @@ export async function mount(root, record, app) {
     return b;
   };
   const alignBtns = {
-    justifyLeft: tbBtn('alignL', 'Align left', () => exec('justifyLeft')),
-    justifyCenter: tbBtn('alignC', 'Center', () => exec('justifyCenter')),
-    justifyRight: tbBtn('alignR', 'Align right', () => exec('justifyRight')),
-    justifyFull: tbBtn('alignJ', 'Justify', () => exec('justifyFull')),
+    justifyLeft: tbBtn('alignL', 'Align left', () => exec('justifyLeft'), { noLabel: true }),
+    justifyCenter: tbBtn('alignC', 'Center', () => exec('justifyCenter'), { noLabel: true }),
+    justifyRight: tbBtn('alignR', 'Align right', () => exec('justifyRight'), { noLabel: true }),
+    justifyFull: tbBtn('alignJ', 'Justify', () => exec('justifyFull'), { noLabel: true }),
   };
-  const ulBtn = tbBtn('list', 'Bulleted list', () => exec('insertUnorderedList'));
-  const olBtn = tbBtn('listOl', 'Numbered list', () => exec('insertOrderedList'));
+  const ulBtn = tbBtn('list', 'Bulleted list', () => exec('insertUnorderedList'), { noLabel: true });
+  const olBtn = tbBtn('listOl', 'Numbered list', () => exec('insertOrderedList'), { noLabel: true });
 
   const tableBtn = tbBtn('table', 'Table', () => {
     const cell = currentCell();
@@ -145,46 +145,72 @@ export async function mount(root, record, app) {
       { label: 'Delete column', disabled: !cell, action: () => tableOp('delCol') },
       { label: 'Delete table', disabled: !cell, action: () => tableOp('delTable') },
     ]);
-  });
+  }, { big: true });
 
-  frame.toolbar.append(
-    tbBtn('undo', 'Undo (Ctrl+Z)', () => exec('undo')),
-    tbBtn('redo', 'Redo (Ctrl+Y)', () => exec('redo')),
-    tbSep(),
-    blockSel, fontSel, sizeSel,
-    tbSep(),
-    toggle('bold', 'B', 'Bold (Ctrl+B)', { fontWeight: 800 }),
-    toggle('italic', 'I', 'Italic (Ctrl+I)', { fontStyle: 'italic', fontFamily: 'Georgia, serif' }),
-    toggle('underline', 'U', 'Underline (Ctrl+U)', { textDecoration: 'underline' }),
-    toggle('strikeThrough', 'S', 'Strikethrough', { textDecoration: 'line-through' }),
-    tbColor('A', 'Text color', '#1f2328', (v) => exec('foreColor', v, true)),
-    tbColor('<span style="background:#fde047;padding:0 3px;border-radius:2px">ab</span>', 'Highlight', '#fde047', (v) => exec('hiliteColor', v, true)),
-    tbSep(),
-    ...Object.values(alignBtns),
-    tbSep(),
-    ulBtn, olBtn,
-    tbBtn('outdent', 'Decrease indent', () => exec('outdent')),
-    tbBtn('indent', 'Increase indent', () => exec('indent')),
-    tbSep(),
-    tbBtn('link', 'Insert link', async () => {
-      saveSel();
-      const url = await promptText('Insert link', 'Web address', 'https://');
-      if (url && url !== 'https://') {
-        if (savedRange?.collapsed) insertHtml(`<a href="${escapeHtml(url)}">${escapeHtml(url)}</a>`);
-        else exec('createLink', url);
-      }
-    }),
-    tbBtn('image', 'Insert image', async () => {
-      saveSel();
-      const [f] = await pickFiles({ accept: 'image/*' });
-      if (f) insertHtml(`<img src="${await blobToDataURL(f)}" style="max-width:100%">`);
-    }),
-    tableBtn,
-    tbBtn('pagebreak', 'Page break', () => insertHtml('<hr class="page-break"><p><br></p>')),
-    tbSep(),
-    tbBtn('search', 'Find & replace (Ctrl+H)', findReplace),
-    tbBtn('eraser', 'Clear formatting', () => { exec('removeFormat'); exec('formatBlock', '<p>'); }),
-  );
+  const linkBtn = tbBtn('link', 'Link (Ctrl+K)', async () => {
+    saveSel();
+    const url = await promptText('Insert link', 'Web address', 'https://');
+    if (url && url !== 'https://') {
+      if (savedRange?.collapsed) insertHtml(`<a href="${escapeHtml(url)}">${escapeHtml(url)}</a>`);
+      else exec('createLink', url);
+    }
+  });
+  const insertPicture = async () => {
+    saveSel();
+    const [f] = await pickFiles({ accept: 'image/*' });
+    if (f) insertHtml(`<img src="${await blobToDataURL(f)}" style="max-width:100%">`);
+  };
+  const pasteText = async () => {
+    try { const t = await navigator.clipboard.readText(); if (t) exec('insertText', t); }
+    catch { toast('Use Ctrl+V (or long-press, then Paste) to paste'); }
+  };
+  let zoom = 1;
+  const setZoom = (z) => { zoom = Math.min(2, Math.max(0.5, Math.round(z * 10) / 10)); page.style.zoom = String(zoom); toast(`Zoom ${Math.round(zoom * 100)}%`, 'info', 900); };
+  const wordCount = () => {
+    const text = page.innerText || '';
+    modal({
+      title: 'Word count',
+      body: h('table', { class: 'matrix' },
+        [['Words', (text.match(/\S+/g) || []).length], ['Characters (no spaces)', text.replace(/\s/g, '').length], ['Characters (with spaces)', text.replace(/\n/g, '').length],
+          ['Paragraphs', page.querySelectorAll('p, h1, h2, h3, h4, li').length], ['Tables', page.querySelectorAll('table').length], ['Images', page.querySelectorAll('img').length]]
+          .map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', { style: { textAlign: 'right', fontWeight: 600 } }, Number(v).toLocaleString())))),
+    });
+  };
+  const heading = (tag, label) => tbBtn(null, label, () => exec('formatBlock', `<${tag}>`), { text: label });
+  const findBtn = () => tbBtn('search', 'Find & replace (Ctrl+H)', findReplace, { big: true, text: 'Find & Replace' });
+
+  frame.ribbon([
+    { name: 'Home', groups: [
+      [tbBtn('undo', 'Undo (Ctrl+Z)', () => exec('undo')), tbBtn('redo', 'Redo (Ctrl+Y)', () => exec('redo'))],
+      [tbBtn('copy', 'Paste text', pasteText, { big: true, text: 'Paste' }), tbBtn('scissors', 'Cut (Ctrl+X)', () => exec('cut')), tbBtn('copy', 'Copy (Ctrl+C)', () => exec('copy'))],
+      [tbRow(fontSel, sizeSel),
+        tbRow(toggle('bold', 'B', 'Bold (Ctrl+B)', { fontWeight: 800 }),
+          toggle('italic', 'I', 'Italic (Ctrl+I)', { fontStyle: 'italic', fontFamily: 'Georgia, serif' }),
+          toggle('underline', 'U', 'Underline (Ctrl+U)', { textDecoration: 'underline' }),
+          toggle('strikeThrough', 'S', 'Strikethrough', { textDecoration: 'line-through' }),
+          tbColor('A', 'Font color', '#1f2328', (v) => exec('foreColor', v, true)),
+          tbColor('<span style="background:#fde047;color:#111;padding:0 3px;border-radius:2px">ab</span>', 'Highlight', '#fde047', (v) => exec('hiliteColor', v, true)))],
+      [tbRow(alignBtns.justifyLeft, alignBtns.justifyCenter, alignBtns.justifyRight, alignBtns.justifyFull),
+        tbRow(ulBtn, olBtn, tbBtn('outdent', 'Decrease indent', () => exec('outdent'), { noLabel: true }), tbBtn('indent', 'Increase indent', () => exec('indent'), { noLabel: true }))],
+      [tbField('Style', blockSel), tbRow(heading('h1', 'Heading 1'), heading('h2', 'Heading 2'), heading('p', 'Normal'))],
+      [findBtn(), tbBtn('eraser', 'Clear formatting', () => { exec('removeFormat'); exec('formatBlock', '<p>'); }, { big: true, text: 'Clear Format' })],
+    ] },
+    { name: 'Insert', groups: [
+      [tableBtn, tbBtn('image', 'Picture', insertPicture, { big: true })],
+      [linkBtn, tbBtn('pagebreak', 'Page break', () => insertHtml('<hr class="page-break"><p><br></p>'))],
+      [tbBtn('line', 'Horizontal line', () => exec('insertHorizontalRule')), tbBtn('text', 'Date & time', () => exec('insertText', new Date().toLocaleString()))],
+      [tbBtn('list', 'Bulleted list', () => exec('insertUnorderedList')), tbBtn('listOl', 'Numbered list', () => exec('insertOrderedList'))],
+    ] },
+    { name: 'Review', groups: [
+      [findBtn(), tbBtn('doc', 'Word count', wordCount, { big: true })],
+      [tbBtn('check', 'Spell check on/off', () => { page.spellcheck = !page.spellcheck; toast(`Spell check ${page.spellcheck ? 'on' : 'off'}`); }, { big: true, text: 'Spell Check' })],
+    ] },
+    { name: 'View', groups: [
+      [tbBtn('zoomIn', 'Zoom in', () => setZoom(zoom + 0.1)), tbBtn('zoomOut', 'Zoom out', () => setZoom(zoom - 0.1))],
+      [tbBtn('fit', 'Actual size', () => setZoom(1), { big: true, text: '100%' })],
+      [tbBtn('print', 'Print or save as PDF', () => window.print(), { big: true, text: 'Print' })],
+    ] },
+  ]);
 
   // ---- tables ----
   function currentCell() {
@@ -310,7 +336,7 @@ export async function mount(root, record, app) {
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); frame.flush(); toast('Saved', 'success', 1200); }
     else if (mod && e.key.toLowerCase() === 'h') { e.preventDefault(); findReplace(); }
-    else if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); frame.toolbar.querySelector('[title="Insert link"]').click(); }
+    else if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); linkBtn.click(); }
     else if (e.key === 'Tab') {
       e.preventDefault();
       const inList = document.queryCommandState('insertUnorderedList') || document.queryCommandState('insertOrderedList');
