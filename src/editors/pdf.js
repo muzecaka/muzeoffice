@@ -907,7 +907,7 @@ export async function mount(root, record, app) {
   }
 
   const onKey = (e) => {
-    if (!root.isConnected || document.querySelector('dialog[open]')) return;
+    if (!root.isConnected || root.hidden || document.querySelector('dialog[open]')) return;
     if (e.target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }

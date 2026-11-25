@@ -28,6 +28,7 @@ export function editorFrame(root, record, app, { getData, exports = [], actions 
     nameInput.value = record.name;
     document.title = `${record.name} – MuzeOffice`;
     onRename?.(record.name);
+    window.dispatchEvent(new CustomEvent('muze:renamed', { detail: { id: record.id, name: record.name } }));
     persist.flush();
   });
   nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') nameInput.blur(); });
@@ -70,7 +71,7 @@ export function editorFrame(root, record, app, { getData, exports = [], actions 
     if (syncState === 'needs-auth') { try { await drive.connect(); await persist.flush(); syncNow(record.id, record); } catch (e) { toast(e.message, 'error'); } }
     else if (syncState === 'error' || syncState === 'offline' || syncState === 'pending') syncNow(record.id, record);
   });
-  const onSync = (e) => { if (e.detail?.id !== record.id) return; showSync(e.detail.state); if (e.detail.renamed) { nameInput.value = e.detail.renamed; } };
+  const onSync = (e) => { if (e.detail?.id !== record.id) return; showSync(e.detail.state); if (e.detail.renamed) { nameInput.value = e.detail.renamed; window.dispatchEvent(new CustomEvent('muze:renamed', { detail: { id: record.id, name: e.detail.renamed } })); } };
   window.addEventListener('muze:sync', onSync);
   if (record.drive) showSync(record.sync?.dirty ? idleState() : (drive.state().linked ? 'synced' : 'local'));
 

@@ -15,6 +15,7 @@
   --danger: #dc2626;
   --success: #16a34a;
   --canvas: #e9ebf1;
+  --tabbar: #e6e8f0;
   --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 4px 16px rgba(16, 24, 40, .06);
   --radius: 12px;
   --font: 'Segoe UI', system-ui, -apple-system, Roboto, 'Helvetica Neue', Arial, sans-serif;
@@ -32,6 +33,7 @@
     --accent: #818cf8;
     --accent-soft: #23264a;
     --canvas: #0b0d12;
+    --tabbar: #0b0d12;
     --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 4px 16px rgba(0, 0, 0, .3);
     color-scheme: dark;
   }
@@ -46,6 +48,7 @@
   --accent: #818cf8;
   --accent-soft: #23264a;
   --canvas: #0b0d12;
+  --tabbar: #0b0d12;
   --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 4px 16px rgba(0, 0, 0, .3);
   color-scheme: dark;
 }
@@ -68,7 +71,33 @@ body {
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
 }
-#app { height: 100%; }
+#app { height: 100%; height: 100dvh; display: grid; grid-template-rows: auto 1fr; overflow: hidden; }
+.views { position: relative; min-height: 0; overflow: hidden; }
+.home-host { height: 100%; overflow: auto; }
+
+/* ---------- document tabs ---------- */
+.tabbar {
+  display: flex; align-items: flex-end; gap: 2px; padding: 6px 8px 0; background: var(--tabbar);
+  border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; min-width: 0;
+}
+.tabbar::-webkit-scrollbar { display: none; }
+.dtab {
+  display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 6px 0 10px; flex: none;
+  min-width: 128px; max-width: 220px; border: 1px solid transparent; border-bottom: 0; border-radius: 9px 9px 0 0;
+  background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; position: relative; user-select: none;
+}
+.dtab:hover { background: color-mix(in srgb, var(--surface) 60%, transparent); color: var(--text); }
+.dtab.active { background: var(--surface); color: var(--text); border-color: var(--border); margin-bottom: -1px; height: 37px; font-weight: 600; }
+.dtab.drop { box-shadow: inset 3px 0 0 var(--accent); }
+.dtab.home-tab { min-width: 0; padding-right: 12px; }
+.dtab.home-tab img { width: 20px; height: 20px; border-radius: 5px; }
+.dtab .kdot { width: 20px; height: 20px; border-radius: 5px; display: grid; place-items: center; color: #fff; flex: none; }
+.dtab .tname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dtab .tclose { width: 22px; height: 22px; border: 0; background: transparent; border-radius: 5px; display: grid; place-items: center; color: inherit; opacity: .55; flex: none; }
+.dtab .tclose:hover { opacity: 1; background: var(--surface-2); }
+.tab-plus { width: 32px; height: 32px; margin: 0 4px 3px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); display: grid; place-items: center; flex: none; }
+.tab-plus:hover { background: var(--surface); color: var(--text); }
+@media (max-width: 760px) { .dtab { min-width: 104px; max-width: 160px; } .dtab.home-tab .tname { display: none; } }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 a { color: var(--accent); }
@@ -221,7 +250,7 @@ dialog.modal::backdrop { background: rgba(15, 17, 23, .5); }
 .opt small { display: block; color: var(--muted); }
 
 /* ---------- editor chrome ---------- */
-.editor { display: grid; grid-template-rows: auto auto 1fr; height: 100%; height: 100dvh; overflow: hidden; }
+.editor { display: grid; grid-template-rows: auto auto 1fr; height: 100%; overflow: hidden; }
 .topbar {
   display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--surface);
   border-bottom: 1px solid var(--border); min-width: 0;
@@ -426,7 +455,8 @@ dialog.modal::backdrop { background: rgba(15, 17, 23, .5); }
 @media print {
   @page { margin: 0; }
   body { background: #fff; }
-  .topbar, .toolbar, .ribbon, .word-stats, #toasts, .menu { display: none !important; }
+  .topbar, .toolbar, .ribbon, .word-stats, #toasts, .menu, .tabbar { display: none !important; }
+  #app, .views { display: block; height: auto; overflow: visible; }
   .page, .page img { filter: none !important; }
   .editor { display: block; height: auto; overflow: visible; }
   .editor-body { overflow: visible; }

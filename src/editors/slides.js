@@ -509,7 +509,7 @@ export async function mount(root, record, app) {
 
   // ---------- keyboard ----------
   const onKey = (e) => {
-    if (!root.isConnected || document.querySelector('dialog[open]') || document.querySelector('.present')) return;
+    if (!root.isConnected || root.hidden || document.querySelector('dialog[open]') || document.querySelector('.present')) return;
     const inField = e.target.closest?.('input, textarea, select, [contenteditable="true"]');
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); frame.flush(); toast('Saved', 'success', 1200); return; }
@@ -535,7 +535,7 @@ export async function mount(root, record, app) {
 
   // Paste images directly onto the slide.
   const onPaste = async (e) => {
-    if (!root.isConnected || typing || e.target.closest?.('input, textarea, [contenteditable="true"]')) return;
+    if (!root.isConnected || root.hidden || typing || e.target.closest?.('input, textarea, [contenteditable="true"]')) return;
     const f = [...(e.clipboardData?.files || [])].find((x) => x.type.startsWith('image/'));
     if (!f) return;
     e.preventDefault();

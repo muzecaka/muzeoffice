@@ -8,8 +8,6 @@ import { TEMPLATES } from './templates.js';
 import * as drive from './drive.js';
 import { initSync, recordChanged, openDriveFile, offerInitialUpload } from './sync.js';
 
-const app = document.getElementById('app');
-let current = null; // active view { destroy?, flush? }
 
 export const KIND_META = {
   doc: { label: 'Document', icon: 'doc', cls: 'k-doc' },
@@ -26,6 +24,133 @@ const loaders = {
 };
 export const loadEditor = (kind) => loaders[kind]();
 
+const app = document.getElementById('app');
+let current = null; // home / converter view { destroy?, flush? }
+let updateReady = false; // a new version is active; reload when it is safe
+
+// ---------------- document tabs (like WPS) ----------------
+// One "Home" tab plus a tab per open file. Editors stay mounted in the background so
+// switching tabs keeps scroll position, selection and undo history.
+
+const tabBar = h('nav', { class: 'tabbar', role: 'tablist', 'aria-label': 'Open files' });
+const views = h('div', { class: 'views' });
+const homeHost = h('div', { class: 'home-host' });
+views.append(homeHost);
+app.append(tabBar, views);
+
+const TABS_KEY = 'muze-tabs';
+const tabs = []; // { id, kind, name, root?, view?, mounting? }
+let activeId = null; // null = Home
+try { for (const t of JSON.parse(localStorage.getItem(TABS_KEY) || '[]')) if (t?.id && t.kind) tabs.push({ id: t.id, kind: t.kind, name: t.name || 'Untitled' }); } catch { /* ignore */ }
+const persistTabs = () => { try { localStorage.setItem(TABS_KEY, JSON.stringify(tabs.map(({ id, kind, name }) => ({ id, kind, name })))); } catch { /* ignore */ } };
+
+function showOnly(el) {
+  for (const child of views.children) child.hidden = child !== el;
+}
+
+async function flushAll() {
+  await Promise.allSettled([current?.flush?.(), ...tabs.map((t) => t.view?.flush?.())]);
+}
+
+function renderTabBar() {
+  const homeTab = h('button', { class: `dtab home-tab${activeId === null ? ' active' : ''}`, role: 'tab', title: 'Home', 'aria-selected': String(activeId === null), onclick: () => { location.hash = '#/'; } },
+    h('img', { src: `${import.meta.env.BASE_URL}logo-160.png`, alt: '' }), h('span', { class: 'tname' }, 'Home'));
+  const plus = h('button', { class: 'tab-plus', title: 'New tab', 'aria-label': 'New tab', html: icon('plus', 18) });
+  plus.addEventListener('click', () => dropdown(plus, [
+    { label: 'New document', icon: icon('doc', 16), action: () => newFile('doc') },
+    { label: 'New spreadsheet', icon: icon('sheet', 16), action: () => newFile('sheet') },
+    { label: 'New presentation', icon: icon('slides', 16), action: () => newFile('slides') },
+    '-',
+    { label: 'Open file…', icon: icon('open', 16), action: () => appApi.pickAndOpen() },
+    { label: 'Convert files', icon: icon('convert', 16), action: () => { location.hash = '#/convert'; } },
+  ]));
+  tabBar.replaceChildren(homeTab, ...tabs.map((t, i) => {
+    const meta = KIND_META[t.kind] || KIND_META.doc;
+    const close = h('button', { class: 'tclose', title: 'Close tab', 'aria-label': `Close ${t.name}`, html: icon('x', 14) });
+    close.addEventListener('click', (e) => { e.stopPropagation(); closeTab(t.id); });
+    const el = h('div', { class: `dtab${t.id === activeId ? ' active' : ''}`, role: 'tab', tabindex: 0, title: t.name, draggable: true, 'aria-selected': String(t.id === activeId) },
+      h('span', { class: `kdot ${meta.cls}`, html: icon(meta.icon, 13) }), h('span', { class: 'tname' }, t.name), close);
+    el.addEventListener('click', () => { location.hash = `#/edit/${t.id}`; });
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); } });
+    el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); closeTab(t.id); } });
+    el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/muze-tab', String(i)); e.dataTransfer.effectAllowed = 'move'; });
+    el.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('text/muze-tab')) { e.preventDefault(); el.classList.add('drop'); } });
+    el.addEventListener('dragleave', () => el.classList.remove('drop'));
+    el.addEventListener('drop', (e) => {
+      const from = +e.dataTransfer.getData('text/muze-tab');
+      el.classList.remove('drop');
+      if (Number.isNaN(from) || from === i) return;
+      e.preventDefault();
+      const [moved] = tabs.splice(from, 1);
+      tabs.splice(i, 0, moved);
+      persistTabs();
+      renderTabBar();
+    });
+    return el;
+  }), plus);
+  tabBar.querySelector('.dtab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+async function activateTab(id) {
+  let tab = tabs.find((t) => t.id === id);
+  const record = !tab?.view ? await getRecord(id) : null;
+  if (!tab?.view && !record) {
+    toast('That file no longer exists', 'error');
+    if (tab) { tabs.splice(tabs.indexOf(tab), 1); persistTabs(); }
+    location.hash = '#/';
+    return;
+  }
+  if (!tab) { tab = { id, kind: record.kind, name: record.name }; tabs.push(tab); persistTabs(); }
+  // Leaving Home/Converter: save and tear that view down.
+  if (current) { try { await current.flush?.(); } catch { /* ignore */ } current.destroy?.(); current = null; homeHost.replaceChildren(); }
+  const prev = tabs.find((t) => t.id === activeId && t.id !== id);
+  try { await prev?.view?.flush?.(); } catch { /* ignore */ }
+  activeId = id;
+  if (!tab.root) {
+    tab.root = h('div', { class: 'editor' });
+    views.append(tab.root);
+  }
+  showOnly(tab.root);
+  renderTabBar();
+  if (!tab.view) {
+    tab.mounting ||= (async () => {
+      const mod = await loadEditor(record.kind);
+      tab.name = record.name;
+      tab.view = await mod.mount(tab.root, record, appApi);
+    })();
+    try { await tab.mounting; } catch (err) { tab.mounting = null; tab.root.remove(); tab.root = null; throw err; }
+    tab.mounting = null;
+    renderTabBar();
+  }
+  document.title = `${tab.name} – MuzeOffice`;
+}
+
+async function closeTab(id) {
+  const i = tabs.findIndex((t) => t.id === id);
+  if (i < 0) return;
+  const tab = tabs[i];
+  try { await tab.view?.flush?.(); } catch { /* ignore */ }
+  tab.view?.destroy?.();
+  tab.root?.remove();
+  tabs.splice(i, 1);
+  persistTabs();
+  if (activeId === id) {
+    activeId = null;
+    const next = tabs[i] || tabs[i - 1];
+    location.hash = next ? `#/edit/${next.id}` : '#/';
+  }
+  renderTabBar();
+}
+
+window.addEventListener('muze:renamed', (e) => {
+  const t = tabs.find((x) => x.id === e.detail?.id);
+  if (!t) return;
+  t.name = e.detail.name;
+  persistTabs();
+  renderTabBar();
+  if (t.id === activeId) document.title = `${t.name} – MuzeOffice`;
+});
+
 // ---------------- recovering from a new deployment ----------------
 // A tab opened before a deploy still references the previous build's code files, which no
 // longer exist on the server. When that happens we reload into the new version.
@@ -39,7 +164,7 @@ export async function reloadForUpdate(file) {
   }
   try { sessionStorage.setItem('muze-reloaded', String(Date.now())); } catch { /* ignore */ }
   if (file) { try { await savePendingFile(file); } catch { /* ignore */ } }
-  try { await current?.flush?.(); } catch { /* ignore */ }
+  try { await flushAll(); } catch { /* ignore */ }
   toast('Updating MuzeOffice…');
   try { const reg = await navigator.serviceWorker?.getRegistration(); await reg?.update(); reg?.waiting?.postMessage({ type: 'SKIP_WAITING' }); } catch { /* ignore */ }
   location.reload();
@@ -50,43 +175,35 @@ window.addEventListener('unhandledrejection', (e) => { if (isChunkError(e.reason
 // ---------------- routing ----------------
 
 async function route() {
-  try { await current?.flush?.(); } catch { /* ignore */ }
-  if (updateReady && !location.hash.startsWith('#/edit/')) { location.reload(); return; }
-  current?.destroy?.();
-  current = null;
   const hash = location.hash.replace(/^#\/?/, '');
   const [view, id] = hash.split('/');
-  app.replaceChildren();
+  if (updateReady && view !== 'edit') { await flushAll(); location.reload(); return; }
   try {
-    if (view === 'edit' && id) await openEditor(id);
-    else if (view === 'convert') current = await renderConverter();
+    if (view === 'edit' && id) { await activateTab(id); return; }
+    // Home-type views share one area; editors stay open in their tabs.
+    try { await current?.flush?.(); } catch { /* ignore */ }
+    current?.destroy?.();
+    current = null;
+    activeId = null;
+    homeHost.replaceChildren();
+    showOnly(homeHost);
+    renderTabBar();
+    if (view === 'convert') current = await renderConverter();
     else if (view === 'share-retry') {
       history.replaceState(null, '', '#/');
       current = await renderHome();
       toast('MuzeOffice just updated. Please share your file again.', 'info', 7000);
-    }
-    else if (view === 'shared') {
+    } else if (view === 'shared') {
       history.replaceState(null, '', '#/');
       current = await renderHome();
       receiveShared();
-    }
-    else current = await renderHome();
+    } else current = await renderHome();
   } catch (err) {
     console.error(err);
     if (isChunkError(err)) { reloadForUpdate(); return; }
     toast(err.message || 'Something went wrong', 'error', 5000);
     if (view) location.hash = '#/';
   }
-}
-
-async function openEditor(id) {
-  const record = await getRecord(id);
-  if (!record) { toast('That file no longer exists', 'error'); location.hash = '#/'; return; }
-  const mod = await loadEditor(record.kind);
-  const root = h('div', { class: 'editor' });
-  app.append(root);
-  document.title = `${record.name} – MuzeOffice`;
-  current = await mod.mount(root, record, appApi);
 }
 
 export const appApi = {
@@ -286,7 +403,7 @@ async function renderHome() {
     h('p', { class: 'footer-note' }, 'MuzeOffice is a free, installable web app. Use your browser\'s "Install" option to add it to your desktop or home screen.',
       h('br'), h('a', { href: `${import.meta.env.BASE_URL}privacy.html` }, 'Privacy Policy'), ' · ', h('a', { href: `${import.meta.env.BASE_URL}terms.html` }, 'Terms of Service')),
   );
-  app.append(view);
+  homeHost.append(view);
 
   async function refresh() {
     const recs = await listRecords();
@@ -303,7 +420,7 @@ async function renderHome() {
           { label: 'Rename', icon: icon('text', 16), action: async () => { const n = await promptText('Rename', 'Name', r.name); if (n) { const rec = await getRecord(r.id); rec.name = n.trim() || rec.name; await saveRecord(rec); refresh(); } } },
           { label: 'Duplicate', icon: icon('copy', 16), action: async () => { const rec = await getRecord(r.id); await saveRecord({ ...rec, id: uid(), name: `${rec.name} (copy)` }); refresh(); } },
           '-',
-          { label: 'Delete', icon: icon('trash', 16), action: async () => { if (await confirmBox('Delete file?', r.drive ? `"${r.name}" will be removed from this device. The copy in your Google Drive is kept.` : `"${r.name}" will be permanently removed from this device.`, 'Delete', true)) { await deleteRecord(r.id); refresh(); } } },
+          { label: 'Delete', icon: icon('trash', 16), action: async () => { if (await confirmBox('Delete file?', r.drive ? `"${r.name}" will be removed from this device. The copy in your Google Drive is kept.` : `"${r.name}" will be permanently removed from this device.`, 'Delete', true)) { await closeTab(r.id); await deleteRecord(r.id); refresh(); } } },
         ]);
       });
       recentBox.append(h('div', { class: 'recent-row', onclick: () => { location.hash = `#/edit/${r.id}`; } },
@@ -435,7 +552,7 @@ async function renderConverter() {
       ['PowerPoint', 'PDF, Word, Excel, HTML, Text, PNG/JPG'],
       ['Images', 'PDF (combined), Word, PowerPoint']].map(([a, b2]) => h('tr', {}, h('td', {}, a), h('td', {}, b2))));
 
-  app.append(h('div', { class: 'conv' },
+  homeHost.append(h('div', { class: 'conv' },
     h('header', { class: 'home-header' },
       h('button', { class: 'icon-btn', 'aria-label': 'Back', html: icon('back', 20), onclick: () => { location.hash = '#/'; } }),
       h('div', { class: 'app-badge k-convert', html: icon('convert', 18) }),
@@ -566,9 +683,9 @@ document.addEventListener('drop', (e) => {
 // New versions activate immediately (so features like Android sharing work right away).
 // The page reloads into the new version on the home screen; inside an editor we never
 // reload on our own: an "Update ready" button appears instead.
-let updateReady = false;
+
 function onUpdateActivated() {
-  if (!location.hash.startsWith('#/edit/')) { location.reload(); return; }
+  if (!location.hash.startsWith('#/edit/')) { flushAll().finally(() => location.reload()); return; }
   updateReady = true;
   window.__muzeUpdateReady = true;
   window.dispatchEvent(new CustomEvent('muze:update-ready'));
