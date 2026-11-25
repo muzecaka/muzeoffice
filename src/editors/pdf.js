@@ -193,6 +193,13 @@ export async function mount(root, record, app) {
   const thumbs = h('div', { class: 'pdf-thumbs' });
   const pagesBox = h('div', { class: 'pdf-pages' });
   const wrap = h('div', { class: 'pdf-wrap' }, thumbs, pagesBox);
+  const statusBar = h('div', { class: 'pdf-status' });
+  const readPref = (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
+  const writePref = (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
+  let layout = readPref('muze-pdf-layout', 'single'); // single | double | book
+  let zoomMode = 'width'; // width | page | custom
+  let spacePan = false;
+  const boxClass = (t = tool) => { pagesBox.className = `pdf-pages pdf-tool-${t} layout-${layout}${spacePan ? ' space-pan' : ''}`; };
   const zoomLabel = h('span', { class: 'tb-label', style: { minWidth: '44px', textAlign: 'center' } }, '100%');
 
   const convertExport = (ext, label) => ({
@@ -217,7 +224,8 @@ export async function mount(root, record, app) {
       convertExport('html', 'Web page'),
     ],
   });
-  frame.body.append(wrap);
+  frame.body.classList.add('pdf-body');
+  frame.body.append(wrap, statusBar);
 
   // ---------- history ----------
   const undoStack = [], redoStack = [];
@@ -229,7 +237,7 @@ export async function mount(root, record, app) {
     redoStack.length = 0;
     last = snap();
     frame.changed();
-    if (structural) { buildPages(); buildThumbs(); }
+    if (structural) { buildPages(); buildThumbs(); syncStatus(); }
   }
   async function restore(s) {
     const bytesChanged = s.bytes !== data.bytes;
@@ -249,10 +257,17 @@ export async function mount(root, record, app) {
   const pageEls = new Map(); // id → { el, canvas, layer, rendered }
   let io;
 
+  const cols = () => (layout === 'single' ? 1 : 2);
   function fitWidth() {
-    const avail = pagesBox.clientWidth - 40;
+    const avail = (pagesBox.clientWidth - 40 - (cols() - 1) * 20) / cols();
     const maxW = Math.max(...data.pages.map((p) => dims(p).w), 1);
-    return clamp(avail / maxW, 0.3, 2.5);
+    return clamp(avail / maxW, 0.15, 4);
+  }
+  function fitPage() {
+    const maxW = Math.max(...data.pages.map((p) => dims(p).w), 1);
+    const maxH = Math.max(...data.pages.map((p) => dims(p).h), 1);
+    const availW = (pagesBox.clientWidth - 40 - (cols() - 1) * 20) / cols();
+    return clamp(Math.min(availW / maxW, (pagesBox.clientHeight - 48) / maxH), 0.15, 4);
   }
 
   function buildPages() {
@@ -281,7 +296,7 @@ export async function mount(root, record, app) {
       renderAnnots(p);
       io.observe(el);
     });
-    pagesBox.className = `pdf-pages pdf-tool-${tool}`;
+    boxClass();
   }
 
   const renderTokens = new Map();
@@ -313,8 +328,10 @@ export async function mount(root, record, app) {
     } catch (err) { console.warn('render failed', err); }
   }
 
-  function setZoom(z) {
-    zoom = clamp(z, 0.25, 4);
+  function setZoom(z, mode = 'custom') {
+    zoomMode = mode;
+    zoom = clamp(z, 0.15, 4);
+    syncStatus?.();
     zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
     for (const l of zoomLabels || []) l.textContent = zoomLabel.textContent;
     const keep = current;
@@ -393,6 +410,7 @@ export async function mount(root, record, app) {
 
   function wireLayer(p, layer) {
     layer.addEventListener('pointerdown', async (e) => {
+      if (tool === 'pan' || spacePan) return; // handled by the page area (drag to scroll)
       if (e.target.isContentEditable) return;
       const rect = layer.getBoundingClientRect();
       const pt = (ev) => [(ev.clientX - rect.left) / zoom, (ev.clientY - rect.top) / zoom];
@@ -570,6 +588,7 @@ export async function mount(root, record, app) {
   function setCurrent(i) {
     if (i === current) return;
     current = i;
+    if (pageInput && document.activeElement !== pageInput) pageInput.value = String(i + 1);
     thumbs.querySelectorAll('.pdf-thumb').forEach((t, j) => t.classList.toggle('active', j === i));
   }
 
@@ -781,7 +800,7 @@ export async function mount(root, record, app) {
     const w = 160, hh = (img.naturalHeight / img.naturalWidth) * w;
     pendingImage = { src, w, h: hh };
     toast('Click on the page where the image should go');
-    pagesBox.className = 'pdf-pages pdf-tool-text';
+    boxClass('text');
   }
   async function insertImage() {
     const [f] = await pickFiles({ accept: 'image/png,image/jpeg,image/*' });
@@ -792,7 +811,7 @@ export async function mount(root, record, app) {
     const w = Math.min(240, img.naturalWidth);
     pendingImage = { src, w, h: (img.naturalHeight / img.naturalWidth) * w };
     toast('Click on the page where the image should go');
-    pagesBox.className = 'pdf-pages pdf-tool-text';
+    boxClass('text');
   }
 
   // ---------- toolbar ----------
@@ -804,7 +823,8 @@ export async function mount(root, record, app) {
     tool = t;
     pendingImage = null;
     for (const [k, list] of Object.entries(toolBtns)) for (const b of list) b.classList.toggle('on', k === t);
-    pagesBox.className = `pdf-pages pdf-tool-${t}`;
+    syncStatus?.();
+    boxClass(t);
   }
   const pagesBtn = tbBtn('file', 'Page tools', () => dropdown(pagesBtn, [
     { label: 'Rotate all pages right', icon: icon('rotate', 16), action: () => rotateAll(90) },
@@ -822,6 +842,7 @@ export async function mount(root, record, app) {
   const widthSel = tbSelect([1, 2, 3, 4, 6, 8, 12].map((n) => ({ value: String(n), label: `${n}px` })), 'Line width', (v) => { strokeW = +v; const a = getSelectedAnn(); if (a && (a.type === 'ink' || a.stroke)) { a.width = strokeW; renderAnnots(getSelectedPage()); changed(); } }, String(strokeW));
 
   const T = {
+    pan: ['hand', 'Pan: drag to move around the page (or hold Space)'],
     select: ['cursor', 'Select: click to select and move added items'],
     edittext: ['text', 'Edit Text: click a line in the PDF to change it'],
     text: ['plus', 'Add Text: click where the text should go'],
@@ -834,17 +855,102 @@ export async function mount(root, record, app) {
   const tl = (key, opts) => toolBtn(key, T[key][0], T[key][1], opts);
   const convertTo = (ext, label) => () => frame.runExport(convertExport(ext, label));
   const movePage = (d) => { const i = current; const j = i + d; if (j < 0 || j >= data.pages.length) return; const [pg] = data.pages.splice(i, 1); data.pages.splice(j, 0, pg); current = j; changed(true); };
+  // ---------- view options (like WPS) ----------
+  const layoutBtns = [];
+  function layoutBtn(key, ic, title) { const b = tbBtn(ic, title, () => setLayout(key)); b.dataset.layout = key; layoutBtns.push(b); return b; }
+  function setLayout(l) {
+    layout = l;
+    writePref('muze-pdf-layout', l);
+    boxClass();
+    if (zoomMode === 'width') setZoom(fitWidth(), 'width');
+    else if (zoomMode === 'page') setZoom(fitPage(), 'page');
+    else syncStatus();
+  }
+  function toggleThumbs() { wrap.classList.toggle('no-thumbs'); syncStatus(); if (zoomMode !== 'custom') setTimeout(() => setZoom(zoomMode === 'page' ? fitPage() : fitWidth(), zoomMode), 50); }
+  function toggleRead() { root.classList.toggle('reading'); syncStatus(); setTimeout(() => { if (zoomMode !== 'custom') setZoom(zoomMode === 'page' ? fitPage() : fitWidth(), zoomMode); }, 60); }
+  async function toggleFullscreen() {
+    try { if (document.fullscreenElement) await document.exitFullscreen(); else await root.requestFullscreen(); } catch { toast('Full screen is not available here'); }
+  }
+  function goToPage(i) {
+    i = clamp(i, 0, data.pages.length - 1);
+    pageEls.get(data.pages[i]?.id)?.el.scrollIntoView({ block: 'start' });
+    current = -1;
+    setCurrent(i);
+  }
+  const sb = (ic, title, fn) => { const b = h('button', { class: 'sb-btn', title, 'aria-label': title, html: icon(ic, 16) }); b.addEventListener('click', fn); return b; };
+  const pageInput = h('input', { 'aria-label': 'Page number', value: '1', inputmode: 'numeric' });
+  const pageTotal = h('span', {}, `/ ${data.pages.length}`);
+  pageInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { goToPage((parseInt(pageInput.value, 10) || 1) - 1); pageInput.blur(); } e.stopPropagation(); });
+  pageInput.addEventListener('blur', () => { pageInput.value = String(current + 1); });
+  const sbTool = { pan: sb('hand', 'Pan (hold Space)', () => setTool('pan')), select: sb('cursor', 'Select', () => setTool('select')) };
+  const sbLayout = { single: sb('pageSingle', 'Single page', () => setLayout('single')), double: sb('pageDouble', 'Two pages', () => setLayout('double')), book: sb('book', 'Book view', () => setLayout('book')) };
+  const sbThumbs = sb('sidebar', 'Thumbnails panel', toggleThumbs);
+  const sbWidth = sb('fit', 'Fit width', () => setZoom(fitWidth(), 'width'));
+  const sbPage = sb('fitPage', 'Fit page', () => setZoom(fitPage(), 'page'));
+  const sbRead = sb('doc', 'Read mode', toggleRead);
+  const zoomSlider = h('input', { type: 'range', min: '15', max: '400', step: '5', value: '100', class: 'sb-zoom', 'aria-label': 'Zoom' });
+  const zoomPct = h('button', { class: 'sb-pct', title: 'Actual size (100%)', onclick: () => setZoom(1) }, '100%');
+  zoomSlider.addEventListener('input', () => { zoomPct.textContent = `${zoomSlider.value}%`; });
+  zoomSlider.addEventListener('change', () => setZoom(+zoomSlider.value / 100));
+  statusBar.append(sbThumbs, h('span', { class: 'sb-sep' }),
+    sb('first', 'First page', () => goToPage(0)), sb('left', 'Previous page', () => goToPage(current - 1)),
+    h('span', { class: 'sb-page' }, pageInput, pageTotal),
+    sb('right', 'Next page', () => goToPage(current + 1)), sb('last', 'Last page', () => goToPage(data.pages.length - 1)),
+    h('span', { class: 'sb-spacer' }),
+    sbTool.pan, sbTool.select, h('span', { class: 'sb-sep' }),
+    sbLayout.single, sbLayout.double, sbLayout.book, h('span', { class: 'sb-sep' }),
+    sbWidth, sbPage, sb('zoomOut', 'Zoom out', () => setZoom(zoom / 1.2)), zoomSlider, sb('zoomIn', 'Zoom in', () => setZoom(zoom * 1.2)), zoomPct,
+    h('span', { class: 'sb-sep' }), sbRead, sb('fullscreen', 'Full screen', toggleFullscreen));
+  function syncStatus() {
+    const pct = Math.round(zoom * 100);
+    zoomSlider.value = String(clamp(pct, 15, 400));
+    zoomPct.textContent = `${pct}%`;
+    pageTotal.textContent = `/ ${data.pages.length}`;
+    for (const [k, b] of Object.entries(sbTool)) b.classList.toggle('on', k === tool);
+    for (const [k, b] of Object.entries(sbLayout)) b.classList.toggle('on', k === layout);
+    for (const b of layoutBtns) b.classList.toggle('on', b.dataset.layout === layout);
+    sbThumbs.classList.toggle('on', !wrap.classList.contains('no-thumbs'));
+    sbWidth.classList.toggle('on', zoomMode === 'width');
+    sbPage.classList.toggle('on', zoomMode === 'page');
+    sbRead.classList.toggle('on', root.classList.contains('reading'));
+  }
+
+  // Drag to pan (Pan tool or holding Space)
+  pagesBox.addEventListener('pointerdown', (e) => {
+    if (!(tool === 'pan' || spacePan) || e.button !== 0) return;
+    e.preventDefault();
+    const sx = e.clientX, sy = e.clientY, sl = pagesBox.scrollLeft, st = pagesBox.scrollTop;
+    pagesBox.classList.add('panning');
+    pagesBox.setPointerCapture?.(e.pointerId);
+    const move = (ev) => { pagesBox.scrollLeft = sl - (ev.clientX - sx); pagesBox.scrollTop = st - (ev.clientY - sy); };
+    const up = () => { pagesBox.classList.remove('panning'); pagesBox.removeEventListener('pointermove', move); pagesBox.removeEventListener('pointerup', up); pagesBox.removeEventListener('pointercancel', up); };
+    pagesBox.addEventListener('pointermove', move);
+    pagesBox.addEventListener('pointerup', up);
+    pagesBox.addEventListener('pointercancel', up);
+  });
+  // Ctrl + mouse wheel zoom
+  let wheelZoom = null, wheelT;
+  pagesBox.addEventListener('wheel', (e) => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    e.preventDefault();
+    wheelZoom = clamp((wheelZoom ?? zoom) * (e.deltaY < 0 ? 1.1 : 1 / 1.1), 0.15, 4);
+    zoomPct.textContent = `${Math.round(wheelZoom * 100)}%`;
+    clearTimeout(wheelT);
+    wheelT = setTimeout(() => { setZoom(wheelZoom); wheelZoom = null; }, 180);
+  }, { passive: false });
+
   const zoomLabels = [];
   const zoomGroup = () => {
     const lbl = zoomLabel.cloneNode(true);
     zoomLabels.push(lbl);
-    return [tbRow(tbBtn('zoomOut', 'Zoom out', () => setZoom(zoom / 1.2), { noLabel: true }), lbl, tbBtn('zoomIn', 'Zoom in', () => setZoom(zoom * 1.2), { noLabel: true })), tbBtn('fit', 'Fit width', () => setZoom(fitWidth()))];
+    return [tbRow(tbBtn('zoomOut', 'Zoom out', () => setZoom(zoom / 1.2), { noLabel: true }), lbl, tbBtn('zoomIn', 'Zoom in', () => setZoom(zoom * 1.2), { noLabel: true })), tbBtn('fit', 'Fit width', () => setZoom(fitWidth(), 'width'))];
   };
 
   frame.ribbon([
     { name: 'Home', groups: [
       [tbBtn('undo', 'Undo (Ctrl+Z)', undo), tbBtn('redo', 'Redo (Ctrl+Y)', redo)],
-      [tl('select', { big: true }), tl('edittext', { big: true })],
+      [tl('pan'), tl('select')],
+      [tl('edittext', { big: true })],
       [tl('text'), tbBtn('image', 'Add Picture', insertImage)],
       [tl('highlight'), tl('whiteout')],
       [tbBtn('sign', 'Sign', signatureDialog, { big: true })],
@@ -887,8 +993,13 @@ export async function mount(root, record, app) {
         tbBtn('text', 'PDF to text', convertTo('txt', 'Plain text'), { big: true, text: 'To Text' })],
     ] },
     { name: 'View', groups: [
+      [tl('pan'), tl('select')],
+      [layoutBtn('single', 'pageSingle', 'Single page'), layoutBtn('double', 'pageDouble', 'Two pages')],
+      [layoutBtn('book', 'book', 'Book view (cover alone)'), tbBtn('sidebar', 'Thumbnails panel', () => toggleThumbs())],
+      [tbBtn('fit', 'Fit width', () => setZoom(fitWidth(), 'width')), tbBtn('fitPage', 'Fit page', () => setZoom(fitPage(), 'page'))],
+      [tbBtn('pageSingle', 'Actual size', () => setZoom(1), { big: true, text: '100%' })],
       zoomGroup(),
-      [tbBtn('fit', 'Actual size', () => setZoom(1), { big: true, text: '100%' })],
+      [tbBtn('fit', 'Read mode', () => toggleRead(), { big: true, text: 'Read Mode' }), tbBtn('fullscreen', 'Full screen', () => toggleFullscreen(), { big: true, text: 'Full Screen' })],
       [nightModeBtn()],
     ] },
   ]);
@@ -914,14 +1025,26 @@ export async function mount(root, record, app) {
     else if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
     else if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); frame.flush(); toast('Saved', 'success', 1200); }
     else if ((e.key === 'Delete' || e.key === 'Backspace') && selected) { e.preventDefault(); deleteSelected(); }
+    else if (e.key === ' ' && !spacePan) { e.preventDefault(); spacePan = true; boxClass(); }
+    else if (e.key === 'Home' && !mod) { e.preventDefault(); goToPage(0); }
+    else if (e.key === 'End' && !mod) { e.preventDefault(); goToPage(data.pages.length - 1); }
     else if (e.key === 'Escape') { setTool('select'); if (selected) { const p = getSelectedPage(); selected = null; if (p) renderAnnots(p); } }
   };
   document.addEventListener('keydown', onKey);
+  const onKeyUp = (e) => { if (e.key === ' ' && spacePan) { spacePan = false; boxClass(); } };
+  document.addEventListener('keyup', onKeyUp);
 
   // ---------- go ----------
   buildThumbs();
-  requestAnimationFrame(() => { setZoom(fitWidth()); });
-  const ro = new ResizeObserver(debounce(() => { /* keep zoom; re-layout only */ }, 200));
+  requestAnimationFrame(() => { setZoom(fitWidth(), 'width'); });
+  let lastW = 0, lastH = 0;
+  const ro = new ResizeObserver(debounce(() => {
+    if (root.hidden || !pagesBox.clientWidth) return;
+    if (Math.abs(pagesBox.clientWidth - lastW) < 8 && Math.abs(pagesBox.clientHeight - lastH) < 8) return;
+    lastW = pagesBox.clientWidth; lastH = pagesBox.clientHeight;
+    if (zoomMode === 'width') setZoom(fitWidth(), 'width');
+    else if (zoomMode === 'page') setZoom(fitPage(), 'page');
+  }, 250));
   ro.observe(pagesBox);
 
   return {
@@ -930,6 +1053,7 @@ export async function mount(root, record, app) {
       io?.disconnect();
       ro.disconnect();
       document.removeEventListener('keydown', onKey);
+      document.removeEventListener('keyup', onKeyUp);
       frame.destroy();
       pdf?.destroy();
     },

@@ -1,6 +1,6 @@
 // Document editor (Word-like): rich text on a page, opens/saves .docx, exports to many formats.
 
-import { h, $$, readAs, extOf, pickFiles, blobToDataURL, modal, promptText, toast, dropdown, escapeHtml, sanitizeFileName } from '../util.js';
+import { h, $$, uid, readAs, extOf, pickFiles, blobToDataURL, modal, promptText, confirmBox, toast, dropdown, escapeHtml, sanitizeFileName } from '../util.js';
 import { icon } from '../icons.js';
 import { editorFrame, tbBtn, tbSep, tbSelect, tbColor, tbRow, tbField, nightModeBtn } from './chrome.js';
 import { htmlToIR, mdToHtml } from '../convert/ir.js';
@@ -40,33 +40,54 @@ async function exportAs(html, name, ext) {
   return { blob: await fn(ir), name: `${sanitizeFileName(name)}.${ext}` };
 }
 
-export const download = (record) => exportAs(record.data.html, record.name, 'docx');
+/** Document tabs (like Google Docs). Older files without tabs become a single tab. */
+export function docTabs(data) {
+  if (Array.isArray(data?.tabs) && data.tabs.length) return data.tabs;
+  return [{ id: 't1', title: 'Tab 1', html: data?.html || '<p><br></p>' }];
+}
+
+/** The whole document as one HTML: with several tabs, each starts on a new page under its title. */
+export function docHtml(data) {
+  const tabs = docTabs(data);
+  if (tabs.length === 1) return tabs[0].html;
+  return tabs.map((t, i) => `${i ? '<hr class="page-break">' : ''}<h1>${escapeHtml(t.title)}</h1>${t.html}`).join('');
+}
+
+export const download = (record) => exportAs(docHtml(record.data), record.name, 'docx');
 
 const FONTS = ['Calibri', 'Arial', 'Times New Roman', 'Georgia', 'Garamond', 'Verdana', 'Tahoma', 'Trebuchet MS', 'Courier New', 'Segoe UI'];
 const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 60, 72];
 
 export async function mount(root, record, app) {
   const page = h('div', { class: 'page', contentEditable: 'true', spellcheck: true, role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Document' });
-  page.innerHTML = sanitizeHtml(record.data.html || '<p><br></p>');
+  const tabs = docTabs(record.data).map((t) => ({ ...t }));
+  let activeTab = tabs.find((t) => t.id === record.data.activeTab) || tabs[0];
+  page.innerHTML = sanitizeHtml(activeTab.html || '<p><br></p>');
+  const syncTab = () => { activeTab.html = page.innerHTML; };
+  const fullHtml = () => { syncTab(); return docHtml({ tabs }); };
   const scroller = h('div', { class: 'doc-scroll' }, page);
-  const stats = h('div', { class: 'word-stats' });
+  const stats = h('span', { class: 'ds-stats' });
+  const sidebar = h('aside', { class: 'doc-tabs', 'aria-label': 'Document tabs' });
+  const openTabsBtn = h('button', { class: 'doc-tabs-open', title: 'Show document tabs', 'aria-label': 'Show document tabs', html: icon('list', 18) });
+  const statusBar = h('div', { class: 'doc-status' });
 
   const frame = editorFrame(root, record, app, {
-    getData: () => ({ html: page.innerHTML }),
+    getData: () => { syncTab(); return { html: tabs[0].html, tabs: tabs.map(({ id, title, html }) => ({ id, title, html })), activeTab: activeTab.id }; },
     exports: [
-      { label: 'Word document', ext: 'docx', run: () => exportAs(page.innerHTML, record.name, 'docx') },
-      { label: 'PDF', ext: 'pdf', run: () => exportAs(page.innerHTML, record.name, 'pdf') },
+      { label: 'Word document', ext: 'docx', run: () => exportAs(fullHtml(), record.name, 'docx') },
+      { label: 'PDF', ext: 'pdf', run: () => exportAs(fullHtml(), record.name, 'pdf') },
       '-',
-      { label: 'PowerPoint (slides from headings)', ext: 'pptx', run: () => exportAs(page.innerHTML, record.name, 'pptx') },
-      { label: 'Excel (tables & text)', ext: 'xlsx', run: () => exportAs(page.innerHTML, record.name, 'xlsx') },
+      { label: 'PowerPoint (slides from headings)', ext: 'pptx', run: () => exportAs(fullHtml(), record.name, 'pptx') },
+      { label: 'Excel (tables & text)', ext: 'xlsx', run: () => exportAs(fullHtml(), record.name, 'xlsx') },
       '-',
-      { label: 'Web page', ext: 'html', run: () => exportAs(page.innerHTML, record.name, 'html') },
-      { label: 'Markdown', ext: 'md', run: () => exportAs(page.innerHTML, record.name, 'md') },
-      { label: 'Plain text', ext: 'txt', run: () => exportAs(page.innerHTML, record.name, 'txt') },
+      { label: 'Web page', ext: 'html', run: () => exportAs(fullHtml(), record.name, 'html') },
+      { label: 'Markdown', ext: 'md', run: () => exportAs(fullHtml(), record.name, 'md') },
+      { label: 'Plain text', ext: 'txt', run: () => exportAs(fullHtml(), record.name, 'txt') },
     ],
     actions: [h('button', { class: 'icon-btn', title: 'Print or save as PDF with exact layout', 'aria-label': 'Print', html: icon('print'), onclick: () => window.print() })],
   });
-  frame.body.append(scroller, stats);
+  frame.body.classList.add('word-body');
+  frame.body.append(sidebar, openTabsBtn, scroller, statusBar);
 
   // ---- commands ----
   let savedRange = null;
@@ -165,7 +186,7 @@ export async function mount(root, record, app) {
     catch { toast('Use Ctrl+V (or long-press, then Paste) to paste'); }
   };
   let zoom = 1;
-  const setZoom = (z) => { zoom = Math.min(2, Math.max(0.5, Math.round(z * 10) / 10)); page.style.zoom = String(zoom); toast(`Zoom ${Math.round(zoom * 100)}%`, 'info', 900); };
+  const setZoom = (z) => { zoom = Math.min(2, Math.max(0.5, Math.round(z * 100) / 100)); page.style.zoom = String(zoom); zoomSlider.value = String(Math.round(zoom * 100)); zoomPct.textContent = `${Math.round(zoom * 100)}%`; };
   const wordCount = () => {
     const text = page.innerText || '';
     modal({
@@ -209,6 +230,8 @@ export async function mount(root, record, app) {
       [tbBtn('zoomIn', 'Zoom in', () => setZoom(zoom + 0.1)), tbBtn('zoomOut', 'Zoom out', () => setZoom(zoom - 0.1))],
       [tbBtn('fit', 'Actual size', () => setZoom(1), { big: true, text: '100%' })],
       [tbBtn('print', 'Print or save as PDF', () => window.print(), { big: true, text: 'Print' })],
+      [tbBtn('doc', 'Page layout', () => setLayout('page')), tbBtn('open', 'Web layout (full width)', () => setLayout('web'), { text: 'Web layout' })],
+      [tbBtn('list', 'Show or hide document tabs', () => setSidebar(!sidebarOpen), { big: true, text: 'Document Tabs' }), tbBtn('fit', 'Read mode', () => toggleRead(), { big: true, text: 'Read Mode' })],
       [nightModeBtn()],
     ] },
   ]);
@@ -327,8 +350,116 @@ export async function mount(root, record, app) {
   const updateStats = () => {
     const text = page.innerText || '';
     const words = (text.match(/\S+/g) || []).length;
-    stats.textContent = `${words.toLocaleString()} words · ${text.replace(/\s/g, '').length.toLocaleString()} characters`;
+    const tabInfo = tabs.length > 1 ? `${activeTab.title} (${tabs.indexOf(activeTab) + 1} of ${tabs.length}) · ` : '';
+    stats.textContent = `${tabInfo}${words.toLocaleString()} words · ${text.replace(/\s/g, '').length.toLocaleString()} characters`;
   };
+
+  // ---- document tabs ----
+  let sidebarOpen = (() => { try { return localStorage.getItem('muze-doc-tabs') !== 'off'; } catch { return true; } })() && window.innerWidth > 760;
+  function setSidebar(open) {
+    sidebarOpen = open;
+    try { localStorage.setItem('muze-doc-tabs', open ? 'on' : 'off'); } catch { /* ignore */ }
+    frame.body.classList.toggle('tabs-open', open);
+    renderSidebar();
+  }
+  function renderSidebar() {
+    openTabsBtn.hidden = sidebarOpen;
+    sidebar.hidden = !sidebarOpen;
+    if (!sidebarOpen) return;
+    sidebar.replaceChildren(
+      h('div', { class: 'dt-head' },
+        h('button', { class: 'icon-btn', title: 'Hide document tabs', 'aria-label': 'Hide document tabs', html: icon('back', 18), onclick: () => setSidebar(false) }),
+        h('span', {}, 'Document tabs'),
+        h('button', { class: 'icon-btn', title: 'Add tab', 'aria-label': 'Add tab', html: icon('plus', 18), onclick: addTab })),
+      ...tabs.map((t, i) => {
+        const more = h('button', { class: 'dt-more', title: 'Tab options', 'aria-label': `Options for ${t.title}`, html: icon('more', 16) });
+        more.addEventListener('click', (e) => {
+          e.stopPropagation();
+          dropdown(more, [
+            { label: 'Rename', icon: icon('text', 16), action: () => renameTab(t) },
+            { label: 'Duplicate', icon: icon('copy', 16), action: () => duplicateTab(t) },
+            { label: 'Move up', icon: icon('up', 16), disabled: i === 0, action: () => moveTab(i, -1) },
+            { label: 'Move down', icon: icon('down', 16), disabled: i === tabs.length - 1, action: () => moveTab(i, 1) },
+            '-',
+            { label: 'Delete', icon: icon('trash', 16), disabled: tabs.length === 1, action: () => deleteTab(t) },
+          ]);
+        });
+        const row = h('div', { class: `dt-item${t === activeTab ? ' active' : ''}`, role: 'button', tabindex: 0, title: t.title },
+          h('span', { html: icon('doc', 16) }), h('span', { class: 'dt-name' }, t.title), more);
+        row.addEventListener('click', () => switchTab(t));
+        row.addEventListener('dblclick', () => renameTab(t));
+        row.addEventListener('keydown', (e) => { if (e.key === 'Enter') switchTab(t); });
+        return row;
+      }));
+  }
+  function switchTab(t) {
+    if (t === activeTab) return;
+    syncTab();
+    activeTab = t;
+    page.innerHTML = sanitizeHtml(t.html || '<p><br></p>');
+    scroller.scrollTop = 0;
+    renderSidebar();
+    updateStats();
+    frame.changed();
+    if (window.innerWidth <= 760) setSidebar(false);
+    page.focus();
+  }
+  function addTab() {
+    syncTab();
+    let n = tabs.length + 1;
+    while (tabs.some((x) => x.title === `Tab ${n}`)) n++;
+    const t = { id: uid(), title: `Tab ${n}`, html: '<p><br></p>' };
+    tabs.splice(tabs.indexOf(activeTab) + 1, 0, t);
+    switchTab(t);
+  }
+  async function renameTab(t) {
+    const name = await promptText('Rename tab', 'Tab name', t.title);
+    if (!name?.trim()) return;
+    t.title = name.trim().slice(0, 80);
+    renderSidebar(); updateStats(); frame.changed();
+  }
+  function duplicateTab(t) {
+    syncTab();
+    const c = { id: uid(), title: `${t.title} (copy)`, html: t.html };
+    tabs.splice(tabs.indexOf(t) + 1, 0, c);
+    switchTab(c);
+  }
+  function moveTab(i, d) {
+    const [t] = tabs.splice(i, 1);
+    tabs.splice(i + d, 0, t);
+    renderSidebar(); updateStats(); frame.changed();
+  }
+  async function deleteTab(t) {
+    if (tabs.length === 1) return;
+    if (!(await confirmBox('Delete tab?', `"${t.title}" and its content will be removed from this document.`, 'Delete', true))) return;
+    const i = tabs.indexOf(t);
+    tabs.splice(i, 1);
+    if (t === activeTab) { activeTab = null; switchTab(tabs[Math.max(0, i - 1)]); }
+    else { renderSidebar(); updateStats(); frame.changed(); }
+  }
+  openTabsBtn.addEventListener('click', () => setSidebar(true));
+
+  // ---- status bar: layout, read mode, zoom (like WPS) ----
+  let layout = 'page';
+  function setLayout(l) { layout = l; page.classList.toggle('web', l === 'web'); scroller.classList.toggle('web', l === 'web'); syncStatus(); }
+  function toggleRead() { root.classList.toggle('reading'); syncStatus(); if (root.classList.contains('reading')) toast('Read mode. Click "Read" in the status bar to exit.', 'info', 2500); }
+  const sbBtn = (ic, title, fn) => { const b = h('button', { class: 'sb-btn', title, 'aria-label': title, html: icon(ic, 16) }); b.addEventListener('click', fn); return b; };
+  const pageBtn = sbBtn('doc', 'Page layout', () => setLayout('page'));
+  const webBtn = sbBtn('open', 'Web layout', () => setLayout('web'));
+  const readBtn = sbBtn('fit', 'Read mode', toggleRead);
+  const zoomSlider = h('input', { type: 'range', min: '50', max: '200', step: '10', value: '100', class: 'sb-zoom', 'aria-label': 'Zoom' });
+  const zoomPct = h('button', { class: 'sb-pct', title: 'Reset zoom to 100%', onclick: () => setZoom(1) }, '100%');
+  zoomSlider.addEventListener('input', () => setZoom(+zoomSlider.value / 100));
+  function syncStatus() {
+    pageBtn.classList.toggle('on', layout === 'page');
+    webBtn.classList.toggle('on', layout === 'web');
+    readBtn.classList.toggle('on', root.classList.contains('reading'));
+  }
+  statusBar.append(stats, h('span', { class: 'sb-spacer' }), pageBtn, webBtn, readBtn, h('span', { class: 'sb-sep' }),
+    sbBtn('zoomOut', 'Zoom out', () => setZoom(zoom - 0.1)), zoomSlider, sbBtn('zoomIn', 'Zoom in', () => setZoom(zoom + 0.1)), zoomPct);
+  frame.body.classList.toggle('tabs-open', sidebarOpen);
+  renderSidebar();
+  syncStatus();
   updateStats();
   let statsT;
   page.addEventListener('input', () => { frame.changed(); clearTimeout(statsT); statsT = setTimeout(updateStats, 400); });

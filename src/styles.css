@@ -344,7 +344,44 @@ dialog.modal::backdrop { background: rgba(15, 17, 23, .5); }
 .page .page-break { border: 0; border-top: 2px dashed #c3c8d4; margin: 24px -96px; position: relative; height: 0; }
 .page .page-break::after { content: 'Page break'; position: absolute; left: 50%; top: -9px; transform: translateX(-50%); background: #fff; color: #98a2b3; font-size: 11px; padding: 0 6px; }
 .page a { color: #2563eb; }
-.word-stats { position: absolute; right: 16px; bottom: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; font-size: 12px; color: var(--muted); }
+.word-body .doc-scroll { bottom: 34px; }
+.word-body.tabs-open .doc-scroll { left: 250px; }
+.doc-scroll.web { background: var(--surface); padding: 0; }
+.page.web { width: auto; max-width: 1040px; min-height: 100%; box-shadow: none; padding: 40px 56px; }
+.doc-tabs { position: absolute; left: 0; top: 0; bottom: 34px; width: 250px; background: var(--surface); border-right: 1px solid var(--border); overflow-y: auto; padding: 8px 10px; z-index: 3; }
+.dt-head { display: flex; align-items: center; gap: 4px; padding: 4px 0 10px; font-weight: 600; }
+.dt-head span { flex: 1; }
+.dt-item { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 12px; border-radius: 999px; cursor: pointer; color: var(--text); margin-bottom: 2px; }
+.dt-item:hover { background: var(--surface-2); }
+.dt-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.dt-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
+.dt-more { width: 26px; height: 26px; border: 0; background: transparent; border-radius: 6px; color: inherit; display: grid; place-items: center; opacity: .6; }
+.dt-more:hover { opacity: 1; background: var(--surface); }
+.doc-tabs-open { position: absolute; left: 12px; top: 12px; z-index: 3; width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); color: var(--text); display: grid; place-items: center; box-shadow: var(--shadow); }
+.doc-status, .pdf-status {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 34px; display: flex; align-items: center; gap: 4px; padding: 0 10px;
+  background: var(--surface); border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); z-index: 4; overflow-x: auto; scrollbar-width: none;
+}
+.ds-stats { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.sb-spacer { flex: 1; }
+.sb-sep { width: 1px; height: 18px; background: var(--border); margin: 0 4px; flex: none; }
+.sb-btn { width: 28px; height: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--text); display: grid; place-items: center; flex: none; }
+.sb-btn:hover { background: var(--surface-2); }
+.sb-btn.on { background: var(--accent-soft); color: var(--accent); }
+.sb-zoom { width: 110px; accent-color: var(--accent); flex: none; }
+.sb-pct { min-width: 46px; border: 0; background: transparent; color: var(--text); font-size: 12px; flex: none; border-radius: 6px; height: 26px; }
+.sb-pct:hover { background: var(--surface-2); }
+.sb-page { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--text); }
+.sb-page input { width: 44px; height: 24px; text-align: center; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 12px; }
+.editor.reading { grid-template-rows: auto 1fr; }
+.editor.reading .ribbon, .editor.reading .doc-tabs, .editor.reading .doc-tabs-open, .editor.reading .pdf-thumbs { display: none !important; }
+.editor.reading .pdf-wrap { grid-template-columns: 1fr; }
+.word-body.tabs-open.reading-x .doc-scroll { left: 0; }
+@media (max-width: 760px) {
+  .word-body.tabs-open .doc-scroll { left: 0; }
+  .doc-tabs { box-shadow: 4px 0 20px rgba(0, 0, 0, .25); width: min(280px, 85vw); }
+  .sb-zoom { width: 70px; }
+}
 @media (max-width: 860px) { .page { padding: 40px 28px; min-height: 70vh; } .page .page-break { margin: 24px -28px; } }
 
 /* ---------- sheet ---------- */
@@ -435,6 +472,15 @@ dialog.modal::backdrop { background: rgba(15, 17, 23, .5); }
 .pdf-tool-text .ann-layer, .pdf-tool-whiteout .ann-layer, .pdf-tool-redact .ann-layer, .pdf-tool-highlight .ann-layer, .pdf-tool-rect .ann-layer, .pdf-tool-edittext .ann-layer { cursor: crosshair; }
 .pdf-tool-draw .ann-layer { cursor: crosshair; touch-action: none; }
 .pdf-empty { display: grid; place-items: center; height: 100%; }
+.pdf-body .pdf-wrap { bottom: 34px; }
+.pdf-wrap.no-thumbs { grid-template-columns: 1fr; }
+.pdf-wrap.no-thumbs .pdf-thumbs { display: none; }
+.pdf-pages.layout-double, .pdf-pages.layout-book { display: grid; grid-template-columns: repeat(2, max-content); justify-content: center; column-gap: 20px; align-items: start; }
+.layout-double .pdf-page, .layout-book .pdf-page { margin: 0 0 30px; }
+.layout-book .pdf-page:first-child { grid-column: 1 / -1; justify-self: center; }
+.pdf-tool-pan .ann-layer, .pdf-tool-pan .ann, .pdf-pages.space-pan .ann-layer, .pdf-pages.space-pan .ann { cursor: grab; }
+.pdf-pages.panning, .pdf-pages.panning .ann-layer, .pdf-pages.panning .ann { cursor: grabbing !important; user-select: none; }
+.editor:fullscreen { background: var(--bg); }
 .sig-pad { width: 100%; height: 180px; border: 1px solid var(--border); border-radius: 10px; background: #fff; touch-action: none; display: block; }
 @media (max-width: 760px) {
   .pdf-wrap { grid-template-columns: 1fr; }
@@ -455,7 +501,8 @@ dialog.modal::backdrop { background: rgba(15, 17, 23, .5); }
 @media print {
   @page { margin: 0; }
   body { background: #fff; }
-  .topbar, .toolbar, .ribbon, .word-stats, #toasts, .menu, .tabbar { display: none !important; }
+  .topbar, .toolbar, .ribbon, .word-stats, #toasts, .menu, .tabbar, .doc-tabs, .doc-tabs-open, .doc-status { display: none !important; }
+  .word-body .doc-scroll { left: 0 !important; bottom: 0 !important; }
   #app, .views { display: block; height: auto; overflow: visible; }
   .page, .page img { filter: none !important; }
   .editor { display: block; height: auto; overflow: visible; }
