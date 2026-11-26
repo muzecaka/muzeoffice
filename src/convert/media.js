@@ -100,6 +100,7 @@ export async function convertMedia(file, target, opts = {}, onProgress) {
 
 function friendly(err, file) {
   const msg = String(err?.message || err);
+  if (/invalid|incomplete|corrupt|truncat|no segment|unexpected end/i.test(msg)) return `"${file.name}" seems to be damaged or incomplete, so it can't be converted. Try re-saving or re-downloading it.`;
   if (/unsupported|not supported|unknown|could not|format/i.test(msg)) return `"${file.name}" uses a format this browser can't read (${msg}). Supported: MP4, MOV, WebM, MKV, MP3, WAV, OGG, M4A/AAC, FLAC.`;
   return msg;
 }
