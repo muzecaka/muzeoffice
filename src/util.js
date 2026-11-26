@@ -55,6 +55,8 @@ const KIND_BY_EXT = {
   pptx: 'slides',
   pdf: 'pdf',
   png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', bmp: 'image',
+  mp4: 'video', m4v: 'video', mov: 'video', webm: 'video', mkv: 'video',
+  mp3: 'audio', wav: 'audio', ogg: 'audio', oga: 'audio', opus: 'audio', m4a: 'audio', aac: 'audio', flac: 'audio',
 };
 export const fileKind = (name) => KIND_BY_EXT[extOf(name)] || null;
 
@@ -64,10 +66,34 @@ export const ACCEPT = {
   slides: '.pptx',
   pdf: '.pdf',
   image: 'image/*',
-  any: '.docx,.html,.htm,.txt,.md,.xlsx,.xls,.xlsm,.csv,.tsv,.ods,.pptx,.pdf,image/*',
+  video: 'video/*,.mp4,.mov,.webm,.mkv,.m4v',
+  audio: 'audio/*,.mp3,.wav,.ogg,.oga,.opus,.m4a,.aac,.flac',
+  any: '.docx,.html,.htm,.txt,.md,.xlsx,.xls,.xlsm,.csv,.tsv,.ods,.pptx,.pdf,image/*,video/*,audio/*,.mkv,.m4a,.flac',
 };
 
-export function pickFiles({ accept = ACCEPT.any, multiple = false } = {}) {
+/**
+ * Opens the file picker. On desktop Chrome/Edge it uses the File System Access API so the
+ * returned files carry a `handle`, letting "Save" write changes back to the original file.
+ */
+export async function pickFiles({ accept = ACCEPT.any, multiple = false } = {}) {
+  const mobile = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+  if (window.showOpenFilePicker && !mobile && window.top === window.self) {
+    try {
+      const exts = [], mimes = {};
+      for (const a of accept.split(',').map((x) => x.trim()).filter(Boolean)) {
+        if (a.startsWith('.')) exts.push(a);
+        else mimes[a] = [];
+      }
+      const types = [{ description: 'Supported files', accept: { ...(exts.length ? { 'application/octet-stream': exts } : {}), ...mimes } }];
+      const handles = await window.showOpenFilePicker({ multiple, types, excludeAcceptAllOption: false });
+      const files = [];
+      for (const hd of handles) { const f = await hd.getFile(); try { Object.defineProperty(f, 'handle', { value: hd }); } catch { /* ignore */ } files.push(f); }
+      return files;
+    } catch (err) {
+      if (err?.name === 'AbortError') return [];
+      // Fall back to the classic picker below.
+    }
+  }
   return new Promise((resolve) => {
     const input = h('input', { type: 'file', accept, multiple, style: { display: 'none' } });
     input.addEventListener('change', () => { resolve([...input.files]); input.remove(); });
@@ -137,6 +163,16 @@ export const MIME = {
   zip: 'application/zip',
   png: 'image/png',
   jpg: 'image/jpeg',
+  webp: 'image/webp',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  mkv: 'video/x-matroska',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  flac: 'audio/flac',
 };
 
 // ---------- UI feedback ----------
@@ -191,8 +227,14 @@ export function modal({ title, body, actions = [{ label: 'Close', value: null }]
   });
 }
 
-export async function promptText(title, label, initial = '') {
-  const input = h('input', { class: 'input', value: initial, 'aria-label': label });
+/**
+ * Text prompt. With { rename: true } the box starts empty and shows the current name as a
+ * placeholder; pressing ← / → (or Home / End) brings the current name back for editing.
+ * Leaving it empty keeps the current name.
+ */
+export async function promptText(title, label, initial = '', { rename = false } = {}) {
+  const input = h('input', { class: 'input', value: rename ? '' : initial, placeholder: rename ? initial : '', 'aria-label': label });
+  if (rename) attachRenameKeys(input, initial);
   const res = await modal({
     title,
     body: h('label', { class: 'field' }, h('span', {}, label), input),
@@ -203,7 +245,20 @@ export async function promptText(title, label, initial = '') {
       input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); input.closest('dialog').querySelector('.btn-primary').click(); } });
     },
   });
+  if (rename && res != null && !res.trim()) return initial;
   return res;
+}
+
+/** ← → Home End on an empty rename box restore the original text so it can be edited. */
+export function attachRenameKeys(input, original) {
+  input.addEventListener('keydown', (e) => {
+    if (input.value || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    input.value = typeof original === 'function' ? original() : original;
+    const n = input.value.length;
+    const pos = e.key === 'Home' ? 0 : e.key === 'ArrowLeft' ? Math.max(0, n - 1) : n;
+    input.setSelectionRange(pos, pos);
+  });
 }
 
 export function confirmBox(title, message, okLabel = 'OK', danger = false) {

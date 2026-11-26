@@ -5,7 +5,7 @@ import { icon } from '../icons.js';
 import { editorFrame, tbBtn, tbSep, tbSelect, tbColor, tbRow, tbField, nightModeBtn } from './chrome.js';
 import { htmlToIR, mdToHtml } from '../convert/ir.js';
 
-export const create = () => ({ html: '<h1>Untitled document</h1><p>Start typing here…</p>' });
+export const create = () => ({ html: '<p><br></p>' });
 
 /** Strips anything active (scripts, handlers, frames) from untrusted HTML. */
 export function sanitizeHtml(html) {
@@ -59,7 +59,8 @@ const FONTS = ['Calibri', 'Arial', 'Times New Roman', 'Georgia', 'Garamond', 'Ve
 const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 60, 72];
 
 export async function mount(root, record, app) {
-  const page = h('div', { class: 'page', contentEditable: 'true', spellcheck: true, role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Document' });
+  const page = h('div', { class: 'page', contentEditable: 'true', spellcheck: true, role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Document', 'data-placeholder': 'Start typing your document…' });
+  const updateEmpty = () => page.classList.toggle('is-empty', !page.textContent.trim() && !page.querySelector('img, table, hr, li'));
   const tabs = docTabs(record.data).map((t) => ({ ...t }));
   let activeTab = tabs.find((t) => t.id === record.data.activeTab) || tabs[0];
   page.innerHTML = sanitizeHtml(activeTab.html || '<p><br></p>');
@@ -397,6 +398,7 @@ export async function mount(root, record, app) {
     syncTab();
     activeTab = t;
     page.innerHTML = sanitizeHtml(t.html || '<p><br></p>');
+    updateEmpty();
     scroller.scrollTop = 0;
     renderSidebar();
     updateStats();
@@ -413,7 +415,7 @@ export async function mount(root, record, app) {
     switchTab(t);
   }
   async function renameTab(t) {
-    const name = await promptText('Rename tab', 'Tab name', t.title);
+    const name = await promptText('Rename tab', 'Tab name', t.title, { rename: true });
     if (!name?.trim()) return;
     t.title = name.trim().slice(0, 80);
     renderSidebar(); updateStats(); frame.changed();
@@ -462,11 +464,12 @@ export async function mount(root, record, app) {
   syncStatus();
   updateStats();
   let statsT;
-  page.addEventListener('input', () => { frame.changed(); clearTimeout(statsT); statsT = setTimeout(updateStats, 400); });
+  page.addEventListener('input', () => { updateEmpty(); frame.changed(); clearTimeout(statsT); statsT = setTimeout(updateStats, 400); });
+  updateEmpty();
 
   page.addEventListener('keydown', (e) => {
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); frame.flush(); toast('Saved', 'success', 1200); }
+    if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); frame.save(); }
     else if (mod && e.key.toLowerCase() === 'h') { e.preventDefault(); findReplace(); }
     else if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); linkBtn.click(); }
     else if (e.key === 'Tab') {

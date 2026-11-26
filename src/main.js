@@ -15,6 +15,8 @@ export const KIND_META = {
   slides: { label: 'Presentation', icon: 'slides', cls: 'k-slides' },
   pdf: { label: 'PDF', icon: 'pdf', cls: 'k-pdf' },
   image: { label: 'Image', icon: 'image', cls: 'k-image' },
+  video: { label: 'Video', icon: 'video', cls: 'k-video' },
+  audio: { label: 'Audio', icon: 'audio', cls: 'k-audio' },
 };
 
 const loaders = {
@@ -75,6 +77,16 @@ function renderTabBar() {
     el.addEventListener('click', () => { location.hash = `#/edit/${t.id}`; });
     el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); } });
     el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); closeTab(t.id); } });
+    el.addEventListener('dblclick', async (e) => {
+      if (e.target.closest('.tclose')) return;
+      const n = await promptText('Rename file', 'Name', t.name, { rename: true });
+      if (!n || n.trim() === t.name) return;
+      const rec = t.record || await getRecord(t.id);
+      if (!rec) return;
+      rec.name = n.trim();
+      await saveRecord(rec);
+      window.dispatchEvent(new CustomEvent('muze:renamed', { detail: { id: t.id, name: rec.name } }));
+    });
     el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/muze-tab', String(i)); e.dataTransfer.effectAllowed = 'move'; });
     el.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('text/muze-tab')) { e.preventDefault(); el.classList.add('drop'); } });
     el.addEventListener('dragleave', () => el.classList.remove('drop'));
@@ -227,6 +239,7 @@ export const appApi = {
 
 export async function openFile(file, { autoRemoveBg = false, startRetouch = false } = {}) {
   let kind = fileKind(file.name);
+  if (kind === 'video' || kind === 'audio') { pendingConvertFiles = [file]; location.hash = '#/convert'; return; }
   if (!kind) { toast(`Can't open .${extOf(file.name) || 'unknown'} files`, 'error'); return; }
   const b = busy(`Opening ${file.name}…`);
   try {
@@ -236,6 +249,8 @@ export async function openFile(file, { autoRemoveBg = false, startRetouch = fals
     if (autoRemoveBg) data.autoRemoveBg = true;
     if (startRetouch) data.startRetouch = true;
     const rec = await appApi.createRecord(kind, baseName(file.name), data);
+    const NATIVE = { doc: ['docx'], sheet: ['xlsx'], slides: ['pptx'], pdf: ['pdf'], image: ['png', 'jpg', 'jpeg', 'webp'] };
+    if (file.handle && NATIVE[kind]?.includes(extOf(file.name))) { rec.handle = file.handle; try { await saveRecord(rec); } catch { delete rec.handle; } }
     location.hash = `#/edit/${rec.id}`;
   } catch (err) {
     console.error(err);
@@ -388,6 +403,8 @@ async function renderHome() {
       tile('slides', 'Presentation', 'Slides with themes and a present mode. Opens and saves PowerPoint.', () => newFile('slides')),
       tile('pdf', 'PDF editor', 'Annotate, sign, fill, merge, split, rotate and reorder pages.', async () => { const [f] = await pickFiles({ accept: '.pdf' }); if (f) openFile(f); }),
       tile('image', 'Image editor', 'Crop, resize, adjust, draw and remove backgrounds. PNG, JPG, WebP.', async () => { const [f] = await pickFiles({ accept: 'image/*' }); if (f) openFile(f); }),
+      tile('video', 'Video converter', 'MP4, MOV, WebM, MKV. Resize, compress, trim or extract the sound as MP3.', async () => { const fs = await pickFiles({ accept: ACCEPT.video, multiple: true }); if (fs.length) { pendingConvertFiles = fs; location.hash = '#/convert'; } }, 'k-video', 'video'),
+      tile('audio', 'Audio converter', 'MP3, WAV, OGG, M4A (also reads FLAC, AAC). Change bitrate, convert to mono or trim.', async () => { const fs = await pickFiles({ accept: ACCEPT.audio, multiple: true }); if (fs.length) { pendingConvertFiles = fs; location.hash = '#/convert'; } }, 'k-audio', 'audio'),
       tile('convert', 'Converter', 'PDF to Word, Word to PDF, Excel to PDF, images to PNG/JPG/WebP and more.', () => { location.hash = '#/convert'; }, 'k-convert', 'convert'),
     ),
     h('div', { class: 'section-title' }, 'Templates & quick tools'),
@@ -421,7 +438,7 @@ async function renderHome() {
         dropdown(more, [
           { label: 'Open', icon: icon('open', 16), action: () => { location.hash = `#/edit/${r.id}`; } },
           { label: 'Download', icon: icon('download', 16), action: () => downloadRecord(r.id) },
-          { label: 'Rename', icon: icon('text', 16), action: async () => { const n = await promptText('Rename', 'Name', r.name); if (n) { const rec = await getRecord(r.id); rec.name = n.trim() || rec.name; await saveRecord(rec); refresh(); } } },
+          { label: 'Rename', icon: icon('text', 16), action: async () => { const n = await promptText('Rename', 'Name', r.name, { rename: true }); if (n && n.trim() !== r.name) { const live = tabs.find((t) => t.id === r.id)?.record; const rec = live || await getRecord(r.id); rec.name = n.trim() || rec.name; await saveRecord(rec); window.dispatchEvent(new CustomEvent('muze:renamed', { detail: { id: r.id, name: rec.name } })); refresh(); } } },
           { label: 'Duplicate', icon: icon('copy', 16), action: async () => { const rec = await getRecord(r.id); await saveRecord({ ...rec, id: uid(), name: `${rec.name} (copy)` }); refresh(); } },
           '-',
           ...(drive.state().configured && drive.state().linked ? [{ label: r.drive ? 'Save to Google Drive now' : 'Save to Google Drive', icon: icon('cloud', 16), action: async () => {
@@ -491,6 +508,7 @@ async function renderConverter() {
   let target = null;
   let layout = 'text';
   const imgOpt = { resize: { mode: 'none', pct: 50, w: 1920, h: 1080, keep: true }, quality: 0.9, removeBg: false };
+  const mediaOpt = { quality: 'original' };
 
   const fileList = h('div', { class: 'conv-files' });
   const targetsBox = h('div', { class: 'targets' });
@@ -501,7 +519,7 @@ async function renderConverter() {
 
   const drop = h('div', { class: 'conv-drop', tabindex: 0, role: 'button', onclick: async () => add(await pickFiles({ multiple: true })) },
     h('div', { html: icon('upload', 32) }), h('strong', {}, 'Choose files or drop them here'),
-    h('div', { style: { fontSize: '13px', marginTop: '4px' } }, 'PDF · DOCX · XLSX · XLS · CSV · ODS · PPTX · TXT · MD · HTML · JPG · PNG'));
+    h('div', { style: { fontSize: '13px', marginTop: '4px' } }, 'PDF · DOCX · XLSX · CSV · PPTX · TXT · MD · HTML · JPG · PNG · WebP · MP4 · MOV · WebM · MKV · MP3 · WAV · M4A · FLAC'));
   wireDrop(drop, add);
 
   function add(newFiles) {
@@ -574,6 +592,38 @@ async function renderConverter() {
       optsBox.append(h('label', { class: 'opt', style: { marginTop: '14px' } }, bg,
         h('div', {}, h('strong', {}, 'Remove background (AI)'), h('small', {}, target === 'jpg' ? 'JPG has no transparency, so the background becomes white. Choose PNG or WebP to keep it transparent.' : 'Keeps the main subject and makes the background transparent. The first use downloads the AI model (about 20 MB).'))));
     }
+    if (opts.includes('media')) {
+      const isAudioOut = ['mp3', 'wav', 'ogg', 'm4a'].includes(target);
+      const sel = (label, options, key, fmt = (v) => v) => {
+        const s = h('select', { class: 'select', style: { maxWidth: '240px' } }, options.map(([v, l]) => h('option', { value: String(v) }, l)));
+        s.value = String(mediaOpt[key] ?? '');
+        s.addEventListener('change', () => { mediaOpt[key] = fmt(s.value); });
+        return h('label', { class: 'field', style: { marginBottom: '8px' } }, h('span', {}, label), s);
+      };
+      const row = h('div', { class: 'row', style: { alignItems: 'flex-start', gap: '16px' } });
+      if (!isAudioOut) {
+        row.append(
+          sel('Resolution', [['', 'Original'], [2160, '4K (2160p)'], [1440, '1440p'], [1080, '1080p (Full HD)'], [720, '720p (HD)'], [480, '480p'], [360, '360p']], 'height', (v) => (v ? +v : undefined)),
+          sel('Quality', [['original', 'Automatic'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Small file']], 'quality'));
+      } else {
+        if (!['wav', 'flac'].includes(target)) row.append(sel('Bitrate', [['', 'Automatic'], [320, '320 kbps (best)'], [256, '256 kbps'], [192, '192 kbps'], [128, '128 kbps'], [96, '96 kbps'], [64, '64 kbps (voice)']], 'audioBitrate', (v) => (v ? +v : undefined)));
+        row.append(sel('Channels', [['', 'Keep original'], ['mono', 'Mono']], 'mono', (v) => v === 'mono'));
+      }
+      const tIn = (key, label) => {
+        const inp = h('input', { class: 'input', placeholder: key === 'start' ? '0:00' : 'end', value: mediaOpt[key] ?? '', style: { width: '110px' } });
+        inp.addEventListener('input', () => { mediaOpt[key] = inp.value; });
+        return h('label', { class: 'field', style: { marginBottom: '8px' } }, h('span', {}, label), inp);
+      };
+      row.append(tIn('start', 'Trim start (m:ss)'), tIn('end', 'Trim end (m:ss)'));
+      optsBox.append(h('h4', { style: { margin: '16px 0 8px' } }, isAudioOut ? 'Audio options' : 'Video options'), row);
+      if (!isAudioOut && files.some((f) => fileKind(f.name) === 'video')) {
+        const rm = h('input', { type: 'checkbox', checked: !!mediaOpt.removeAudio });
+        rm.addEventListener('change', () => { mediaOpt.removeAudio = rm.checked; });
+        optsBox.append(h('label', { class: 'row', style: { marginTop: '4px' } }, rm, 'Remove sound'));
+      }
+      optsBox.append(h('p', { class: 'muted', style: { fontSize: '13px', lineHeight: 1.5, margin: '10px 0 0' } },
+        'Converted on your device using its built-in video and audio encoders, so speed depends on your device. Large videos can take a while; keep this tab open.'));
+    }
     goBtn.disabled = !target || !files.length;
     if (files.length > 1 && target && files.every((f) => fileKind(f.name) === 'image')) goBtn.lastChild.textContent = ['png', 'jpg', 'webp'].includes(target) ? `Convert ${files.length} images` : `Combine ${files.length} images`;
     else goBtn.lastChild.textContent = files.length > 1 ? `Convert ${files.length} files` : 'Convert';
@@ -582,7 +632,7 @@ async function renderConverter() {
   async function run() {
     const b = busy('Converting…');
     try {
-      const results = await convertFiles(files, target, { layout, onProgress: b.update, image: imgOpt });
+      const results = await convertFiles(files, target, { layout, onProgress: b.update, image: imgOpt, media: mediaOpt });
       resultBox.replaceChildren(h('div', { class: 'conv-card' },
         h('h3', { style: { marginTop: 0 } }, 'Done'),
         ...results.map((r) => {
@@ -607,7 +657,9 @@ async function renderConverter() {
       ['Word / HTML / Text / Markdown', 'PDF, PowerPoint, Excel, CSV, HTML, Text, Markdown, Word'],
       ['Excel / CSV / ODS', 'PDF, Word, PowerPoint, Excel, CSV, ODS, HTML, Text'],
       ['PowerPoint', 'PDF, Word, Excel, HTML, Text, PNG/JPG'],
-      ['Images', 'PDF (combined), Word, PowerPoint']].map(([a, b2]) => h('tr', {}, h('td', {}, a), h('td', {}, b2))));
+      ['Images', 'PNG, JPG, WebP (resize, compress, remove background), PDF, Word, PowerPoint'],
+      ['Video (MP4, MOV, WebM, MKV)', 'MP4, WebM, MOV, MKV, or sound only as MP3, WAV, OGG, M4A'],
+      ['Audio (MP3, WAV, OGG, M4A, AAC, FLAC)', 'MP3, WAV, OGG, M4A']].map(([a, b2]) => h('tr', {}, h('td', {}, a), h('td', {}, b2))));
 
   homeHost.append(h('div', { class: 'conv' },
     h('header', { class: 'home-header' },
@@ -642,6 +694,9 @@ async function connectDrive() {
   } finally { b.close(); }
 }
 
+const DRIVE_CACHE = 'muze-drive-files';
+const cachedDriveFiles = () => { try { return JSON.parse(localStorage.getItem(DRIVE_CACHE) || '[]'); } catch { return []; } };
+
 const MIME_KIND = (f) => {
   const m = f.mimeType || '';
   if (m.includes('pdf')) return 'pdf';
@@ -657,7 +712,7 @@ function driveCard(homeRefresh) {
   let showAll = false;
   async function renameDriveFile(f) {
     const ext = (f.name.match(/\.\w+$/) || [''])[0];
-    const n = await promptText('Rename in Google Drive', 'Name', f.name.replace(/\.\w+$/, ''));
+    const n = await promptText('Rename in Google Drive', 'Name', f.name.replace(/\.\w+$/, ''), { rename: true });
     if (!n?.trim()) return;
     try {
       const res = await drive.rename(f.id, n.trim() + ext);
@@ -690,51 +745,80 @@ function driveCard(homeRefresh) {
     const who = st.user?.email || 'Google Drive';
     if (!st.connected) {
       head.append(
-        h('div', { class: 'drive-text' }, h('strong', {}, 'Google Drive'), h('span', {}, `${who} · tap Reconnect to sync your latest changes`)),
-        h('button', { class: 'btn btn-primary', onclick: connectDrive }, 'Reconnect'),
+        h('div', { class: 'drive-text' }, h('strong', {}, 'Google Drive'), h('span', {}, `${who} · ${navigator.onLine ? 'showing your saved list — reconnect to sync and see new files' : 'offline — files on this device still open'}`)),
+        h('button', { class: 'btn btn-primary', onclick: connectDrive, disabled: !navigator.onLine }, 'Reconnect'),
         h('button', { class: 'btn', onclick: () => disconnectDrive() }, 'Disconnect'));
-      return;
+    } else {
+      head.append(
+        h('div', { class: 'drive-text' }, h('strong', {}, 'Google Drive'), h('span', {}, `${who} · files you open are saved to Drive automatically`)),
+        h('button', { class: 'btn btn-primary', onclick: async () => { try { for (const f of await drive.pick()) await openDriveFile(f); } catch (e) { toast(e.message, 'error'); } } }, h('span', { html: icon('open', 16) }), h('span', { class: 'btn-text' }, 'Open from Drive')),
+        h('button', { class: 'icon-btn', title: 'Refresh', 'aria-label': 'Refresh', html: icon('refresh', 18), onclick: () => { files = null; render(); } }),
+        h('button', { class: 'btn', onclick: () => disconnectDrive() }, 'Disconnect'));
     }
-    head.append(
-      h('div', { class: 'drive-text' }, h('strong', {}, 'Google Drive'), h('span', {}, `${who} · files you open are saved to Drive automatically`)),
-      h('button', { class: 'btn btn-primary', onclick: async () => { try { for (const f of await drive.pick()) await openDriveFile(f); } catch (e) { toast(e.message, 'error'); } } }, h('span', { html: icon('open', 16) }), h('span', { class: 'btn-text' }, 'Open from Drive')),
-      h('button', { class: 'icon-btn', title: 'Refresh', 'aria-label': 'Refresh', html: icon('refresh', 18), onclick: () => { files = null; render(); } }),
-      h('button', { class: 'btn', onclick: () => disconnectDrive() }, 'Disconnect'));
     const list = h('div', { class: 'drive-files' }, h('div', { class: 'muted', style: { padding: '10px 4px' } }, 'Loading your Drive files…'));
     el.append(list);
+    let fromCache = false;
     try {
-      files ||= await drive.listFiles();
-      list.replaceChildren();
-      if (!files.length) { list.append(h('div', { class: 'muted', style: { padding: '10px 4px' } }, 'No MuzeOffice files in your Drive yet. Create or open a file and it will be saved there.')); return; }
-      for (const f of showAll ? files : files.slice(0, 12)) {
-        const k = MIME_KIND(f);
-        const meta = KIND_META[k] || { icon: 'image', cls: 'k-image' };
-        const more = h('button', { class: 'icon-btn drive-more', title: 'More actions', 'aria-label': `More actions for ${f.name}`, html: icon('more', 16) });
-        more.addEventListener('click', (e) => {
-          e.stopPropagation();
-          dropdown(more, [
-            { label: 'Open', icon: icon('open', 16), action: () => openDriveFile(f) },
-            { label: 'Rename', icon: icon('text', 16), action: () => renameDriveFile(f) },
-            '-',
-            { label: 'Remove from Google Drive', icon: icon('trash', 16), action: () => removeDriveFile(f) },
-          ]);
-        });
-        list.append(h('div', { class: 'drive-file', role: 'button', tabindex: 0, title: f.name, onclick: () => openDriveFile(f), onkeydown: (e) => { if (e.key === 'Enter') openDriveFile(f); } },
-          h('div', { class: `kicon ${meta.cls}`, html: icon(meta.icon, 15) }),
-          h('span', { class: 'name' }, f.name),
-          h('span', { class: 'date' }, formatDate(new Date(f.modifiedTime).getTime())),
-          more));
-      }
-      if (files.length > 12) el.append(h('div', { style: { textAlign: 'center', marginTop: '10px' } }, h('button', { class: 'btn', onclick: () => { showAll = !showAll; render(); } }, showAll ? 'Show fewer' : `Show all ${files.length} files`)));
+      if (st.connected) {
+        files ||= await drive.listFiles();
+        try { localStorage.setItem(DRIVE_CACHE, JSON.stringify(files.map(({ id, name, mimeType, modifiedTime }) => ({ id, name, mimeType, modifiedTime })))); } catch { /* ignore */ }
+      } else throw new drive.DriveAuthError();
     } catch (err) {
-      list.replaceChildren(h('div', { class: 'muted', style: { padding: '10px 4px' } }, err instanceof drive.DriveAuthError ? 'Session expired. Tap Reconnect.' : `Could not load Drive files: ${err.message}`));
+      // Offline or not reconnected yet: show the last saved list.
+      files = cachedDriveFiles();
+      fromCache = true;
+      if (!(err instanceof drive.DriveAuthError) && navigator.onLine) toast(`Could not load Drive files: ${err.message}`, 'error');
     }
+    const local = new Map((await listRecords()).filter((r) => r.drive?.id).map((r) => [r.drive.id, r]));
+    list.replaceChildren();
+    if (!files.length) { list.append(h('div', { class: 'muted', style: { padding: '10px 4px' } }, fromCache ? 'Reconnect to see your Drive files.' : 'No MuzeOffice files in your Drive yet. Create or open a file and it will be saved there.')); return; }
+    for (const f of showAll ? files : files.slice(0, 12)) {
+      const k = MIME_KIND(f);
+      const meta = KIND_META[k] || { icon: 'image', cls: 'k-image' };
+      const onDevice = local.get(f.id);
+      const open = () => openDriveItem(f, onDevice);
+      const more = h('button', { class: 'icon-btn drive-more', title: 'More actions', 'aria-label': `More actions for ${f.name}`, html: icon('more', 16) });
+      more.addEventListener('click', (e) => {
+        e.stopPropagation();
+        dropdown(more, [
+          { label: 'Open', icon: icon('open', 16), action: open },
+          { label: 'Rename', icon: icon('text', 16), action: async () => { if (await ensureConnected()) renameDriveFile(f); } },
+          '-',
+          { label: 'Remove from Google Drive', icon: icon('trash', 16), action: async () => { if (await ensureConnected()) removeDriveFile(f); } },
+        ]);
+      });
+      list.append(h('div', { class: 'drive-file', role: 'button', tabindex: 0, title: f.name, onclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(); } },
+        h('div', { class: `kicon ${meta.cls}`, html: icon(meta.icon, 15) }),
+        h('span', { class: 'name' }, f.name),
+        onDevice ? h('span', { class: 'on-device', title: 'A copy is on this device and opens offline' }, 'On this device') : null,
+        h('span', { class: 'date' }, formatDate(new Date(f.modifiedTime).getTime())),
+        more));
+    }
+    if (files.length > 12) el.append(h('div', { style: { textAlign: 'center', marginTop: '10px' } }, h('button', { class: 'btn', onclick: () => { showAll = !showAll; render(); } }, showAll ? 'Show fewer' : `Show all ${files.length} files`)));
+  }
+  async function ensureConnected() {
+    if (drive.isConnected()) return true;
+    if (!navigator.onLine) { toast('You are offline. Connect to the internet to change files in Google Drive.', 'error'); return false; }
+    try { await drive.connect(); return true; } catch (e) { toast(e.message, 'error'); return false; }
+  }
+  /** Opens a Drive file: the local copy when not connected (works offline), otherwise the latest from Drive. */
+  async function openDriveItem(f, onDevice) {
+    if (onDevice && !drive.isConnected()) { location.hash = `#/edit/${onDevice.id}`; return; }
+    if (!drive.isConnected()) {
+      if (!navigator.onLine) { toast('This file is not on this device yet. Connect to the internet to open it.', 'error', 5000); return; }
+      try { await drive.connect(); } catch (e) { toast(e.message, 'error'); return; }
+    }
+    openDriveFile(f);
   }
   async function disconnectDrive() {
     if (!(await confirmBox('Disconnect Google Drive?', 'MuzeOffice will stop saving to Drive on this device. Your files stay in your Drive and on this device.', 'Disconnect'))) return;
     await drive.disconnect();
   }
-  const off = drive.onChange(() => { files = null; render(); });
+  const offD = drive.onChange(() => { files = null; render(); });
+  const onNet = () => render();
+  window.addEventListener('online', onNet);
+  window.addEventListener('offline', onNet);
+  const off = () => { offD(); window.removeEventListener('online', onNet); window.removeEventListener('offline', onNet); };
   render();
   return { el, destroy: off, reload: () => { files = null; render(); } };
 }
@@ -753,6 +837,7 @@ if ('launchQueue' in window) {
   window.launchQueue.setConsumer(async (params) => {
     for (const handle of params.files || []) {
       const file = await handle.getFile();
+      try { Object.defineProperty(file, 'handle', { value: handle }); } catch { /* ignore */ }
       await openFile(file);
       break;
     }

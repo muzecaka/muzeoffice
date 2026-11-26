@@ -21,18 +21,20 @@ export function newSlide(theme = THEMES.clean, layout = 'title-content', size = 
   const W = size.width, H = size.height;
   const els = [];
   const text = (o) => els.push({ id: uid(), type: 'text', color: theme.text, font: theme.font, valign: 'top', ...o });
+  // New boxes are empty and show placeholder hints while editing (never in shows or exports).
+  const LIST = '<ul><li><br></li></ul>';
   if (layout === 'title') {
-    text({ x: 80, y: H * 0.3, w: W - 160, h: 110, html: '<div>Presentation title</div>', fontSize: 52, bold: true, color: theme.title, align: 'center', valign: 'middle' });
-    text({ x: 120, y: H * 0.3 + 120, w: W - 240, h: 60, html: '<div>Subtitle</div>', fontSize: 24, align: 'center' });
+    text({ x: 80, y: H * 0.3, w: W - 160, h: 110, html: '', placeholder: 'Click to add title', fontSize: 52, bold: true, color: theme.title, align: 'center', valign: 'middle' });
+    text({ x: 120, y: H * 0.3 + 120, w: W - 240, h: 60, html: '', placeholder: 'Click to add subtitle', fontSize: 24, align: 'center' });
   } else if (layout === 'title-content') {
-    text({ x: 60, y: 30, w: W - 120, h: 80, html: '<div>Slide title</div>', fontSize: 38, bold: true, color: theme.title, valign: 'middle' });
-    text({ x: 60, y: 130, w: W - 120, h: H - 170, html: '<ul><li>First point</li><li>Second point</li><li>Third point</li></ul>', fontSize: 24 });
+    text({ x: 60, y: 30, w: W - 120, h: 80, html: '', placeholder: 'Click to add title', fontSize: 38, bold: true, color: theme.title, valign: 'middle' });
+    text({ x: 60, y: 130, w: W - 120, h: H - 170, html: LIST, placeholder: 'Click to add text', fontSize: 24 });
   } else if (layout === 'two-col') {
-    text({ x: 60, y: 30, w: W - 120, h: 80, html: '<div>Slide title</div>', fontSize: 38, bold: true, color: theme.title, valign: 'middle' });
-    text({ x: 60, y: 130, w: (W - 150) / 2, h: H - 170, html: '<ul><li>Left point</li></ul>', fontSize: 22 });
-    text({ x: 90 + (W - 150) / 2, y: 130, w: (W - 150) / 2, h: H - 170, html: '<ul><li>Right point</li></ul>', fontSize: 22 });
+    text({ x: 60, y: 30, w: W - 120, h: 80, html: '', placeholder: 'Click to add title', fontSize: 38, bold: true, color: theme.title, valign: 'middle' });
+    text({ x: 60, y: 130, w: (W - 150) / 2, h: H - 170, html: LIST, placeholder: 'Click to add text', fontSize: 22 });
+    text({ x: 90 + (W - 150) / 2, y: 130, w: (W - 150) / 2, h: H - 170, html: LIST, placeholder: 'Click to add text', fontSize: 22 });
   } else if (layout === 'section') {
-    text({ x: 80, y: H / 2 - 60, w: W - 160, h: 120, html: '<div>Section heading</div>', fontSize: 48, bold: true, color: theme.accent, valign: 'middle' });
+    text({ x: 80, y: H / 2 - 60, w: W - 160, h: 120, html: '', placeholder: 'Click to add section title', fontSize: 48, bold: true, color: theme.accent, valign: 'middle' });
   }
   return { id: uid(), bg: theme.bg, elements: els, notes: '' };
 }
@@ -71,12 +73,16 @@ export function elementNode(el) {
   };
   const node = h('div', { class: `el el-text${isShape ? ' el-shape' : ''}`, dataset: { id: el.id }, style });
   const inner = h('div', { class: 'tx', html: el.html || '' });
+  if (el.placeholder) { inner.dataset.placeholder = el.placeholder; inner.classList.toggle('is-empty', isEmptyBox(inner)); }
   inner.style.outline = 'none';
   inner.style.minHeight = '1em';
   if (isShape) inner.style.textAlign = el.align || 'center';
   node.append(inner);
   return node;
 }
+
+/** True when a text box has no visible text (an empty list or <br> counts as empty). */
+export const isEmptyBox = (tx) => !tx.textContent.trim() && !tx.querySelector('img');
 
 export function renderSlide(slide, deck) {
   const el = h('div', { class: 'slide', style: { width: `${deck.size.width}px`, height: `${deck.size.height}px`, background: slide.bg || '#fff' } });
@@ -179,6 +185,8 @@ export async function deckToPptx(deck, title = 'Presentation') {
     slide.background = { color: hex(s.bg) || 'FFFFFF' };
     if (s.notes) slide.addNotes(s.notes);
     for (const el of s.elements) {
+      // Empty placeholder boxes are not exported (like PowerPoint hides them).
+      if (el.placeholder && (el.type === 'text') && !new DOMParser().parseFromString(el.html || '', 'text/html').body.textContent.trim()) continue;
       const pos = { x: I(el.x), y: I(el.y), w: I(el.w), h: I(el.h) };
       if (el.type === 'image') {
         try {

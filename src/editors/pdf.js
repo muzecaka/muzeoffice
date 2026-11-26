@@ -1023,7 +1023,7 @@ export async function mount(root, record, app) {
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
     else if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
-    else if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); frame.flush(); toast('Saved', 'success', 1200); }
+    else if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); frame.save(); }
     else if ((e.key === 'Delete' || e.key === 'Backspace') && selected) { e.preventDefault(); deleteSelected(); }
     else if (e.key === ' ' && !spacePan) { e.preventDefault(); spacePan = true; boxClass(); }
     else if (e.key === 'Home' && !mod) { e.preventDefault(); goToPage(0); }

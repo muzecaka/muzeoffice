@@ -53,6 +53,7 @@ export async function mount(root, record, app) {
   const stage = h('div', { class: 'img-stage checker' }, holder);
   const statusBar = h('div', { class: 'img-status' });
   const frame = editorFrame(root, record, app, {
+    nativeExt: () => data.format || 'png',
     getData: async () => ({ ...data, image: data.edited ? await canvasToBlob(cur, 'png') : data.image, w: cur.width, h: cur.height }),
     exports: [
       { label: 'PNG (keeps transparency)', ext: 'png', run: () => exportAs(cur, record.name, 'png') },
@@ -474,7 +475,7 @@ export async function mount(root, record, app) {
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
     else if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
-    else if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); frame.flush(); toast('Saved', 'success', 1200); }
+    else if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); frame.save(); }
     else if (e.key === 'Enter' && tool === 'crop') { e.preventDefault(); applyCrop(); }
     else if (e.key === 'Escape') setTool('pan');
   };

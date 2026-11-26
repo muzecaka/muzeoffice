@@ -683,7 +683,7 @@ export async function mount(root, record, app) {
     else if (mod && k.toLowerCase() === 'u') { e.preventDefault(); toggleStyle('u'); }
     else if (mod && k.toLowerCase() === 'a') { e.preventDefault(); selectRange(0, 0, Math.max(engine.usedBounds(si).maxR, 0), Math.max(engine.usedBounds(si).maxC, 0)); }
     else if (mod && k.toLowerCase() === 'f') { e.preventDefault(); find(); }
-    else if (mod && k.toLowerCase() === 's') { e.preventDefault(); frame.flush(); toast('Saved', 'success', 1200); }
+    else if (mod && k.toLowerCase() === 's') { e.preventDefault(); frame.save(); }
     else if (k.length === 1 && !mod && !e.altKey) { e.preventDefault(); startEdit(k); }
   });
 
@@ -869,7 +869,7 @@ export async function mount(root, record, app) {
     switchSheet(data.sheets.length - 1);
   }
   async function renameSheet(i) {
-    const n = await promptText('Rename sheet', 'Sheet name', data.sheets[i].name);
+    const n = await promptText('Rename sheet', 'Sheet name', data.sheets[i].name, { rename: true });
     const name = n?.trim().replace(/[\\/?*[\]:]/g, '').slice(0, 31);
     if (!name) return;
     if (data.sheets.some((s, j) => j !== i && s.name.toLowerCase() === name.toLowerCase())) { toast('A sheet with that name already exists', 'error'); return; }

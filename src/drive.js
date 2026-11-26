@@ -125,6 +125,7 @@ export async function disconnect() {
   user = null;
   saved = {};
   persist(null);
+  try { localStorage.removeItem('muze-drive-files'); } catch { /* ignore */ }
   emit();
 }
 

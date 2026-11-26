@@ -17,6 +17,15 @@ export const FORMATS = {
   png: { label: 'PNG', desc: 'Image (keeps transparency)' },
   jpg: { label: 'JPG', desc: 'Image (small, for photos)' },
   webp: { label: 'WebP', desc: 'Small modern image' },
+  mp4: { label: 'MP4', desc: 'Video (plays everywhere)' },
+  webm: { label: 'WebM', desc: 'Video (web, small)' },
+  mov: { label: 'MOV', desc: 'Video (Apple QuickTime)' },
+  mkv: { label: 'MKV', desc: 'Video (Matroska)' },
+  mp3: { label: 'MP3', desc: 'Audio (plays everywhere)' },
+  wav: { label: 'WAV', desc: 'Audio (uncompressed)' },
+  ogg: { label: 'OGG', desc: 'Audio (Opus/Vorbis)' },
+  m4a: { label: 'M4A', desc: 'Audio (AAC)' },
+  flac: { label: 'FLAC', desc: 'Audio (lossless)' },
 };
 
 const TARGETS = {
@@ -25,6 +34,8 @@ const TARGETS = {
   sheet: ['pdf', 'docx', 'pptx', 'xlsx', 'csv', 'ods', 'html', 'txt', 'md'],
   slides: ['pdf', 'docx', 'xlsx', 'html', 'txt', 'md', 'png', 'jpg'],
   image: ['png', 'jpg', 'webp', 'pdf', 'docx', 'pptx'],
+  video: ['mp4', 'webm', 'mov', 'mkv', 'mp3', 'wav', 'ogg', 'm4a'],
+  audio: ['mp3', 'wav', 'ogg', 'm4a'],
 };
 
 export function targetsFor(files) {
@@ -37,6 +48,8 @@ export function targetsFor(files) {
   }
   const kind = [...kinds][0];
   const exts = new Set(files.map((f) => extOf(f.name)));
+  // Same-format output is useful for media (compress, resize, trim) but not for documents.
+  if (kind === 'video' || kind === 'audio') return TARGETS[kind];
   return TARGETS[kind].filter((t) => !(exts.size === 1 && exts.has(t)));
 }
 
@@ -44,6 +57,7 @@ export function targetsFor(files) {
 export function optionsFor(files, target) {
   const kinds = new Set(files.map((f) => fileKind(f.name)));
   if (kinds.size === 1 && kinds.has('image')) return ['image'];
+  if ([...kinds].every((k) => k === 'video' || k === 'audio')) return ['media'];
   if (kinds.has('pdf') && ['docx', 'pptx'].includes(target)) return ['layout'];
   return [];
 }
@@ -84,10 +98,22 @@ async function writeIR(ir, target) {
 }
 
 /** Converts one file (or a set of images, combined) → [{ blob, name }]. */
-export async function convertFiles(files, target, { layout = 'text', onProgress, image } = {}) {
+export async function convertFiles(files, target, { layout = 'text', onProgress, image, media } = {}) {
   const results = [];
   const images = files.filter((f) => fileKind(f.name) === 'image');
-  const others = files.filter((f) => fileKind(f.name) !== 'image');
+  const avs = files.filter((f) => ['video', 'audio'].includes(fileKind(f.name)));
+  const others = files.filter((f) => !['image', 'video', 'audio'].includes(fileKind(f.name)));
+  if (avs.length) {
+    const { convertMedia, parseTime } = await import('./media.js');
+    const m = media || {};
+    for (let i = 0; i < avs.length; i++) {
+      const f = avs[i];
+      const label = avs.length > 1 ? `${f.name} (${i + 1} of ${avs.length})` : f.name;
+      onProgress?.(`Converting ${label}…`);
+      const blob = await convertMedia(f, target, { ...m, start: parseTime(m.start), end: parseTime(m.end) }, (p) => onProgress?.(`Converting ${label}… ${Math.round(p * 100)}%`));
+      results.push({ blob, name: `${baseName(f.name)}.${target}` });
+    }
+  }
 
   if (images.length) {
     const io = await import('../lib/imageops.js');

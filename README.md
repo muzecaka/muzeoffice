@@ -25,6 +25,15 @@ A free, installable office suite that runs entirely in the browser. It has no ac
 
 For PDF → Word and PDF → PowerPoint you choose between **Editable text** and **Exact look**. Editable text recovers headings, paragraphs, lists and tables. Exact look turns each page into a picture.
 
+### Video & audio
+
+The Converter converts video (MP4, MOV, WebM, MKV) and audio (MP3, WAV, OGG, M4A/AAC, FLAC) on the device with [Mediabunny](https://mediabunny.dev) (MPL-2.0) and the browser's built-in WebCodecs encoders: change format, resolution and quality, trim, remove sound, or extract the sound as MP3/WAV/OGG/M4A. MP4/MOV are written as H.264 + AAC so they play everywhere. FLAC can be read but not written (browsers have no FLAC encoder). AVI/WMV are not supported.
+
+### Saving
+
+- **Save (Ctrl+S)** keeps the file on the device, writes it back to the original file on the computer when it was opened from disk (desktop Chrome/Edge, after a one-time confirmation), and uploads to Google Drive when the file is in Drive.
+- **Save As…** chooses a name, format and location (a folder on the computer, or Google Drive). Other browsers download the file instead.
+
 ### Image tools
 
 - **Background removal** uses the U²-Net-p model (Apache-2.0) with ONNX Runtime Web, entirely on the device. The model (`public/models/u2netp.onnx`, ~4.6 MB) and the runtime (~15 MB) download the first time it is used and are then cached for offline use.

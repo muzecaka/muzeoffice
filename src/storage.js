@@ -30,9 +30,16 @@ function tx(mode, fn) {
 }
 
 /** record: { id, name, kind: 'doc'|'sheet'|'slides'|'pdf', data, updated } */
-export function saveRecord(record, { touch = true } = {}) {
+export async function saveRecord(record, { touch = true } = {}) {
   if (touch || !record.updated) record.updated = Date.now();
-  return tx('readwrite', (s) => s.put(record));
+  try {
+    return await tx('readwrite', (s) => s.put(record));
+  } catch (err) {
+    // A link to a file on the computer can't be stored in every browser: keep it in memory only.
+    if (err?.name !== 'DataCloneError' || !record.handle) throw err;
+    const { handle, ...rest } = record;
+    return tx('readwrite', (s) => s.put(rest));
+  }
 }
 
 export const getRecord = (id) => tx('readonly', (s) => s.get(id));

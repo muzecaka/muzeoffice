@@ -3,7 +3,7 @@
 import { h, uid, readAs, pickFiles, blobToDataURL, loadImage, dropdown, modal, toast, sanitizeFileName, clamp, debounce } from '../util.js';
 import { icon } from '../icons.js';
 import { editorFrame, tbBtn, tbSep, tbSelect, tbColor, tbRow, tbField } from './chrome.js';
-import { THEMES, newDeck, newSlide, renderSlide, elementNode, deckToPptx, deckToPdf, slidesToCanvases, irToDeck, deckToIR } from './slides-render.js';
+import { THEMES, newDeck, newSlide, renderSlide, elementNode, deckToPptx, deckToPdf, slidesToCanvases, irToDeck, deckToIR, isEmptyBox } from './slides-render.js';
 import { sanitizeHtml } from './word.js';
 
 export const create = () => newDeck('clean');
@@ -312,7 +312,7 @@ export async function mount(root, record, app) {
       getSelection().removeAllRanges();
       getSelection().addRange(r);
     }
-    tx.addEventListener('input', () => { el.html = tx.innerHTML; changed(); });
+    tx.addEventListener('input', () => { el.html = tx.innerHTML; if (el.placeholder) tx.classList.toggle('is-empty', isEmptyBox(tx)); changed(); });
   }
   function endTyping() {
     if (!typing) return;
@@ -584,7 +584,7 @@ export async function mount(root, record, app) {
     if (!root.isConnected || root.hidden || document.querySelector('dialog[open]') || document.querySelector('.present')) return;
     const inField = e.target.closest?.('input, textarea, select, [contenteditable="true"]');
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); frame.flush(); toast('Saved', 'success', 1200); return; }
+    if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); frame.save(); return; }
     if (e.key === 'Escape' && typing) { endTyping(); return; }
     if (inField) return;
     if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }

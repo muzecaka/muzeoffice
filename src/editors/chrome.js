@@ -1,6 +1,6 @@
 // Shared editor frame: top bar (back, name, save status, actions) + toolbar helpers + autosave.
 
-import { h, debounce, dropdown, toast, busy, downloadBlob, handleStale, modal, MIME } from '../util.js';
+import { h, debounce, dropdown, toast, busy, downloadBlob, handleStale, modal, MIME, attachRenameKeys, sanitizeFileName } from '../util.js';
 import { icon } from '../icons.js';
 import { idleState, syncNow } from '../sync.js';
 import * as drive from '../drive.js';
@@ -19,7 +19,7 @@ const META = {
  * opts.exports: [{ label, ext, run: () => Promise<{blob, name}> }] shown in the Download menu.
  * opts.actions: extra topbar Nodes.
  */
-export function editorFrame(root, record, app, { getData, exports = [], actions = [], onRename, fileItems = [] } = {}) {
+export function editorFrame(root, record, app, { getData, exports = [], actions = [], onRename, fileItems = [], nativeExt } = {}) {
   const meta = META[record.kind];
   root.style.setProperty('--app', `var(--${record.kind})`);
   const status = h('button', { class: 'save-status', type: 'button', title: 'Save status' }, 'All changes saved');
@@ -32,7 +32,11 @@ export function editorFrame(root, record, app, { getData, exports = [], actions 
     window.dispatchEvent(new CustomEvent('muze:renamed', { detail: { id: record.id, name: record.name } }));
     persist.flush();
   });
-  nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') nameInput.blur(); });
+  nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') nameInput.blur(); if (e.key === 'Escape') { nameInput.value = record.name; nameInput.blur(); } });
+  // File → Rename: empty box with the current name as placeholder; ← → bring it back for editing.
+  attachRenameKeys(nameInput, () => record.name);
+  nameInput.addEventListener('blur', () => { if (!nameInput.value.trim()) nameInput.value = record.name; nameInput.placeholder = ''; });
+  const startRename = () => { nameInput.value = ''; nameInput.placeholder = record.name; nameInput.focus(); };
 
   let dirty = false;
   const persist = debounce(async () => {
@@ -74,6 +78,8 @@ export function editorFrame(root, record, app, { getData, exports = [], actions 
   });
   const onSync = (e) => { if (e.detail?.id !== record.id) return; showSync(e.detail.state); if (e.detail.renamed) { nameInput.value = e.detail.renamed; window.dispatchEvent(new CustomEvent('muze:renamed', { detail: { id: record.id, name: e.detail.renamed } })); } };
   window.addEventListener('muze:sync', onSync);
+  const onRenamedElsewhere = (e) => { if (e.detail?.id === record.id && e.detail.name !== nameInput.value && document.activeElement !== nameInput) { record.name = e.detail.name; nameInput.value = e.detail.name; } };
+  window.addEventListener('muze:renamed', onRenamedElsewhere);
   const onUnlinked = (e) => { if (e.detail?.id === record.id) { delete record.drive; record.sync = { dirty: false, excluded: true }; showSync('local'); } };
   window.addEventListener('muze:unlinked', onUnlinked);
   if (record.drive) showSync(record.sync?.dirty ? idleState() : (drive.state().linked ? 'synced' : 'local'));
@@ -88,6 +94,116 @@ export function editorFrame(root, record, app, { getData, exports = [], actions 
       if (!handleStale(err)) toast(`Export failed: ${err.message}`, 'error', 6000);
     } finally { b.close(); }
   };
+
+  // ---- Save / Save As ----
+  const realExports = exports.filter((ex) => ex !== '-');
+  const native = () => (typeof nativeExt === 'function' ? nativeExt() : nativeExt) || realExports[0]?.ext;
+  const exportFor = (ext) => realExports.find((ex) => ex.ext === ext) || realExports[0];
+  const extOfName = (n) => (n.match(/\.(\w+)$/) || [])[1]?.toLowerCase();
+  async function writeHandle(handle, blob) {
+    if (handle.queryPermission && (await handle.queryPermission({ mode: 'readwrite' })) !== 'granted') {
+      if ((await handle.requestPermission({ mode: 'readwrite' })) !== 'granted') throw Object.assign(new Error('Permission to save to that file was not given'), { name: 'NotAllowedError' });
+    }
+    const w = await handle.createWritable();
+    await w.write(blob);
+    await w.close();
+  }
+
+  /** Save: this device, the original file on the computer (if any) and Google Drive (if linked). */
+  async function save() {
+    await persist.flush();
+    const where = [];
+    if (record.handle) {
+      if (!record.handleConfirmed) {
+        const choice = await modal({
+          title: 'Save to the original file?',
+          body: `Your changes will be written into "${record.handle.name}" on your computer. Formatting that MuzeOffice doesn't support may be lost, so you can also save a separate copy.`,
+          actions: [{ label: 'Cancel', value: null }, { label: 'Save As…', value: 'as' }, { label: 'Replace file', primary: true, value: 'replace' }],
+        });
+        if (choice === 'as') return saveAs();
+        if (choice !== 'replace') return;
+        record.handleConfirmed = true;
+      }
+      const b = busy('Saving…');
+      try {
+        const { blob } = await exportFor(extOfName(record.handle.name)).run((m) => b.update(m));
+        await writeHandle(record.handle, blob);
+        where.push(`"${record.handle.name}" on your computer`);
+      } catch (err) {
+        console.error(err);
+        toast(err.name === 'NotAllowedError' ? 'MuzeOffice was not allowed to write to that file. Use Save As to choose a location.' : `Could not save to your computer: ${err.message}`, 'error', 6000);
+      } finally { b.close(); }
+    }
+    if (record.drive && drive.state().configured && drive.state().linked && !record.sync?.excluded) {
+      try {
+        if (!drive.isConnected()) await drive.connect();
+        record.sync = { ...(record.sync || {}), dirty: true };
+        await syncNow(record.id, record);
+        if (!record.sync?.dirty) where.push('Google Drive');
+      } catch (err) { toast(`Saved on this device. Google Drive: ${err.message}`, 'error', 5000); }
+    }
+    await app.save(record);
+    dirty = false;
+    toast(where.length ? `Saved to ${where.join(' and ')}` : 'Saved on this device. Use Save As to save a file to your computer or Google Drive.', 'success', where.length ? 2500 : 4000);
+  }
+
+  /** Save As: choose a name, a format and where to save it. */
+  async function saveAs() {
+    await persist.flush();
+    const nameBox = h('input', { class: 'input', value: record.name, 'aria-label': 'File name' });
+    const fmt = h('select', { class: 'select' }, realExports.map((ex) => h('option', { value: ex.ext }, `${ex.label} (.${ex.ext})`)));
+    fmt.value = native();
+    const canPick = !!window.showSaveFilePicker && window.top === window.self;
+    const st = drive.state();
+    const dest = await modal({
+      title: 'Save As',
+      body: h('div', {}, h('label', { class: 'field' }, h('span', {}, 'File name'), nameBox), h('label', { class: 'field' }, h('span', {}, 'Format'), fmt),
+        h('p', {}, canPick ? 'Choose a folder on your computer, or save to Google Drive.' : 'The file will be saved to your Downloads folder.')),
+      actions: [
+        { label: 'Cancel', value: null },
+        ...(st.configured && st.linked ? [{ label: 'Google Drive', value: 'drive' }] : []),
+        { label: canPick ? 'Save to computer…' : 'Download', primary: true, value: 'local' },
+      ],
+      onOpen: () => { nameBox.focus(); nameBox.select(); },
+    });
+    if (!dest) return;
+    const name = sanitizeFileName(nameBox.value.trim() || record.name).replace(/\.\w+$/, '');
+    const ext = fmt.value;
+    const ex = exportFor(ext);
+    const isNative = ext === native();
+    const rename = () => { if (isNative && name !== record.name) { record.name = name; nameInput.value = name; document.title = `${name} – MuzeOffice`; window.dispatchEvent(new CustomEvent('muze:renamed', { detail: { id: record.id, name } })); } };
+    if (dest === 'local' && canPick) {
+      let handle;
+      try {
+        handle = await window.showSaveFilePicker({ suggestedName: `${name}.${ext}`, types: [{ description: ex.label, accept: { [MIME[ext] || 'application/octet-stream']: [`.${ext}`] } }] });
+      } catch (err) { if (err.name !== 'AbortError') toast(err.message, 'error'); return; }
+      const b = busy('Saving…');
+      try {
+        const { blob } = await ex.run((m) => b.update(m));
+        await writeHandle(handle, blob);
+        if (isNative) { record.handle = handle; record.handleConfirmed = true; }
+        rename();
+        await app.save(record);
+        toast(`Saved "${handle.name}" to your computer`, 'success');
+      } catch (err) { console.error(err); toast(`Could not save: ${err.message}`, 'error', 6000); } finally { b.close(); }
+    } else if (dest === 'local') {
+      const b = busy('Preparing…');
+      try { const { blob } = await ex.run((m) => b.update(m)); await downloadBlob(blob, `${name}.${ext}`); rename(); await app.save(record); } catch (err) { toast(`Could not save: ${err.message}`, 'error'); } finally { b.close(); }
+    } else if (dest === 'drive') {
+      const b = busy('Saving to Google Drive…');
+      try {
+        if (!drive.isConnected()) await drive.connect();
+        const folder = await drive.ensureFolder();
+        const { blob } = await ex.run((m) => b.update(m));
+        const res = await drive.upload({ name: `${name}.${ext}`, blob, mimeType: MIME[ext] || blob.type || 'application/octet-stream', parents: [folder] });
+        if (isNative) { record.drive = { id: res.id, name: res.name, modifiedTime: res.modifiedTime }; record.sync = { dirty: false, syncedAt: Date.now() }; showSync('synced'); }
+        rename();
+        await app.save(record);
+        toast(`Saved "${res.name}" to Google Drive`, 'success');
+      } catch (err) { console.error(err); toast(`Could not save to Google Drive: ${err.message}`, 'error', 6000); } finally { b.close(); }
+    }
+  }
+  const saveBtn = h('button', { class: 'icon-btn', title: 'Save (Ctrl+S)', 'aria-label': 'Save', html: icon('save', 19), onclick: () => save() });
 
   const dlBtn = h('button', { class: 'btn btn-primary' }, h('span', { html: icon('download', 16) }), h('span', { class: 'btn-text' }, 'Download'));
   dlBtn.addEventListener('click', () => dropdown(dlBtn, [
@@ -143,6 +259,7 @@ export function editorFrame(root, record, app, { getData, exports = [], actions 
     status,
     h('div', { class: 'spacer' }),
     updateBtn,
+    saveBtn,
     ...actions,
     shareBtn,
     dlBtn,
@@ -153,18 +270,21 @@ export function editorFrame(root, record, app, { getData, exports = [], actions 
 
   // ---- File menu ----
   const fileMenu = () => [
+    { label: 'Save', icon: icon('save', 16), hint: 'Ctrl+S', action: () => save() },
+    { label: 'Save As…', icon: icon('save', 16), action: () => saveAs() },
+    '-',
     { label: 'Home', icon: icon('home', 16), action: async () => { await persist.flush(); app.home(); } },
     { label: 'New document', icon: icon('doc', 16), action: () => app.newFile?.('doc') },
     { label: 'New spreadsheet', icon: icon('sheet', 16), action: () => app.newFile?.('sheet') },
     { label: 'New presentation', icon: icon('slides', 16), action: () => app.newFile?.('slides') },
     { label: 'Open file…', icon: icon('open', 16), action: () => app.pickAndOpen?.() },
     '-',
-    { heading: 'Save a copy as' },
+    { heading: 'Download a copy as' },
     ...exports.map((ex) => (ex === '-' ? '-' : { label: ex.label, icon: icon('download', 16), hint: `.${ex.ext}`, action: () => runExport(ex) })),
     ...(canShareFiles ? ['-', { label: 'Share / save to another app…', icon: icon('share', 16), action: () => shareBtn.click() }] : []),
     ...(fileItems.length ? ['-', ...fileItems] : []),
     '-',
-    { label: 'Rename', icon: icon('text', 16), action: () => { nameInput.focus(); nameInput.select(); } },
+    { label: 'Rename', icon: icon('text', 16), action: startRename },
     '-',
     ...themeMenuItems(icon),
     '-',
@@ -211,9 +331,9 @@ export function editorFrame(root, record, app, { getData, exports = [], actions 
   window.addEventListener('beforeunload', beforeUnload);
 
   return {
-    topbar, toolbar, body, changed, status, ribbon,
+    topbar, toolbar, body, changed, status, ribbon, save, saveAs,
     flush: () => (dirty ? persist.flush() : undefined),
-    destroy: () => { window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('muze:update-ready', onUpdateReady); window.removeEventListener('muze:sync', onSync); window.removeEventListener('muze:unlinked', onUnlinked); if (dirty) persist.flush(); },
+    destroy: () => { window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('muze:update-ready', onUpdateReady); window.removeEventListener('muze:sync', onSync); window.removeEventListener('muze:renamed', onRenamedElsewhere); window.removeEventListener('muze:unlinked', onUnlinked); if (dirty) persist.flush(); },
     runExport,
   };
 }
