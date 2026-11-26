@@ -10,7 +10,7 @@ import * as drive from './drive.js';
 import { getRecord, saveRecord, listRecords } from './storage.js';
 import { toast, MIME, sanitizeFileName, fileKind, extOf, baseName, modal, busy } from './util.js';
 
-export const SAVE_EXT = { doc: 'docx', sheet: 'xlsx', slides: 'pptx', pdf: 'pdf' };
+export const SAVE_EXT = { doc: 'docx', sheet: 'xlsx', slides: 'pptx', pdf: 'pdf', image: 'png' };
 
 let deps = null; // { loadEditor, openFile, navigate }
 export function initSync(d) {
@@ -81,9 +81,9 @@ async function syncOnce(id, live) {
 
   setStatus(id, 'syncing');
   const version = rec.updated;
-  const ext = SAVE_EXT[rec.kind];
   const mod = await deps.loadEditor(rec.kind);
-  const { blob } = await mod.download(rec);
+  const { blob, name: dlName } = await mod.download(rec);
+  const ext = extOf(dlName) || SAVE_EXT[rec.kind];
   const mimeType = MIME[ext];
   const name = `${sanitizeFileName(rec.name)}.${ext}`;
 
@@ -195,11 +195,10 @@ export async function openDriveFile(meta) {
     const file = await drive.download(meta);
     const kind = fileKind(file.name);
     if (!kind) throw new Error(`MuzeOffice can't open .${extOf(file.name) || '?'} files`);
-    if (kind === 'image') { b.close(); await deps.openFile(file); return; }
     const mod = await deps.loadEditor(kind);
     const data = await mod.importFile(file);
     // Only link when saving back keeps the same format (e.g. .docx stays .docx).
-    const linkable = !drive.GOOGLE_NATIVE[meta.mimeType] && extOf(file.name) === SAVE_EXT[kind];
+    const linkable = !drive.GOOGLE_NATIVE[meta.mimeType] && (kind === 'image' ? ['png', 'jpg', 'jpeg', 'webp'].includes(extOf(file.name)) : extOf(file.name) === SAVE_EXT[kind]);
     const rec = { id: crypto.randomUUID?.() || String(Date.now()), name: baseName(file.name), kind, data };
     if (linkable) rec.drive = { id: meta.id, name: meta.name, modifiedTime: meta.modifiedTime };
     rec.sync = { dirty: !linkable };

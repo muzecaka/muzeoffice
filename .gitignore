@@ -8,3 +8,4 @@ public/pdfjs/
 .vercel
 .env*
 dist-drivetest/
+public/ort/

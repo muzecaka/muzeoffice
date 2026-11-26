@@ -10,6 +10,7 @@ A free, installable office suite that runs entirely in the browser. It has no ac
 | **Spreadsheet** | Grid with ~70 Excel-style formulas, multiple sheets, number formats, styles, sort, AutoSum, copy/paste with Excel, undo/redo | .xlsx .xls .csv .tsv .ods | .xlsx .csv .ods .pdf .docx .pptx .html .md |
 | **Presentation** | Slides with text, images, shapes and tables, 6 themes, layouts, speaker notes and full-screen present mode | .pptx | .pptx .pdf .png (zip) .docx .xlsx .html .txt |
 | **PDF editor** | Add text, **edit existing text**, highlight, white-out, **redact**, draw, sign, add images, fill forms, rotate/delete/reorder/insert pages, merge, extract, split | .pdf, images | .pdf .docx .pptx .xlsx .png .txt .html |
+| **Image editor** | Crop (with ratios), rotate, flip, resize, brightness/contrast/saturation/hue/blur, filters, pen, eraser, text, **AI background removal**, remove a plain colour, **logo / object remover**, touch-up brushes | .png .jpg .webp .gif .bmp | .png .jpg .webp .pdf .docx .pptx |
 | **Converter** | Batch conversion between all of the above | everything above | see the table below |
 
 ### Conversions
@@ -23,6 +24,12 @@ A free, installable office suite that runs entirely in the browser. It has no ac
 | Images | PDF (combined), Word, PowerPoint |
 
 For PDF → Word and PDF → PowerPoint you choose between **Editable text** and **Exact look**. Editable text recovers headings, paragraphs, lists and tables. Exact look turns each page into a picture.
+
+### Image tools
+
+- **Background removal** uses the U²-Net-p model (Apache-2.0) with ONNX Runtime Web, entirely on the device. The model (`public/models/u2netp.onnx`, ~4.6 MB) and the runtime (~15 MB) download the first time it is used and are then cached for offline use.
+- **Logo / object remover** fills the marked area from its surroundings (multi-scale fill with matched grain). It works best on plain, gradient or softly textured backgrounds; detailed areas (faces, text, patterns) come out smoothed. Only use it on images you have the rights to edit.
+- The Converter batch-converts images to PNG / JPG / WebP with resize (percent, max size, exact), quality and optional background removal.
 
 ## Run it
 

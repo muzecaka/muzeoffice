@@ -14,6 +14,7 @@ export const KIND_META = {
   sheet: { label: 'Spreadsheet', icon: 'sheet', cls: 'k-sheet' },
   slides: { label: 'Presentation', icon: 'slides', cls: 'k-slides' },
   pdf: { label: 'PDF', icon: 'pdf', cls: 'k-pdf' },
+  image: { label: 'Image', icon: 'image', cls: 'k-image' },
 };
 
 const loaders = {
@@ -21,6 +22,7 @@ const loaders = {
   sheet: () => import('./editors/sheet.js'),
   slides: () => import('./editors/slides.js'),
   pdf: () => import('./editors/pdf.js'),
+  image: () => import('./editors/image.js'),
 };
 export const loadEditor = (kind) => loaders[kind]();
 
@@ -223,20 +225,16 @@ export const appApi = {
 
 // ---------------- opening files ----------------
 
-export async function openFile(file) {
+export async function openFile(file, { autoRemoveBg = false, startRetouch = false } = {}) {
   let kind = fileKind(file.name);
   if (!kind) { toast(`Can't open .${extOf(file.name) || 'unknown'} files`, 'error'); return; }
   const b = busy(`Opening ${file.name}…`);
   try {
     let data;
-    if (kind === 'image') {
-      const { convertFiles } = await import('./convert/index.js');
-      const [res] = await convertFiles([file], 'pdf');
-      file = new File([res.blob], `${baseName(file.name)}.pdf`, { type: 'application/pdf' });
-      kind = 'pdf';
-    }
     const mod = await loadEditor(kind);
     data = await mod.importFile(file);
+    if (autoRemoveBg) data.autoRemoveBg = true;
+    if (startRetouch) data.startRetouch = true;
     const rec = await appApi.createRecord(kind, baseName(file.name), data);
     location.hash = `#/edit/${rec.id}`;
   } catch (err) {
@@ -389,7 +387,8 @@ async function renderHome() {
       tile('sheet', 'Spreadsheet', 'Formulas, sorting, multiple sheets. Opens and saves Excel and CSV.', () => newFile('sheet')),
       tile('slides', 'Presentation', 'Slides with themes and a present mode. Opens and saves PowerPoint.', () => newFile('slides')),
       tile('pdf', 'PDF editor', 'Annotate, sign, fill, merge, split, rotate and reorder pages.', async () => { const [f] = await pickFiles({ accept: '.pdf' }); if (f) openFile(f); }),
-      tile('convert', 'Converter', 'PDF to Word, Word to PDF, Excel to PDF, PDF to PowerPoint and more.', () => { location.hash = '#/convert'; }, 'k-convert', 'convert'),
+      tile('image', 'Image editor', 'Crop, resize, adjust, draw and remove backgrounds. PNG, JPG, WebP.', async () => { const [f] = await pickFiles({ accept: 'image/*' }); if (f) openFile(f); }),
+      tile('convert', 'Converter', 'PDF to Word, Word to PDF, Excel to PDF, images to PNG/JPG/WebP and more.', () => { location.hash = '#/convert'; }, 'k-convert', 'convert'),
     ),
     h('div', { class: 'section-title' }, 'Templates & quick tools'),
     h('div', { class: 'quick' },
@@ -397,6 +396,10 @@ async function renderHome() {
         h('button', { class: 'chip', onclick: () => newFile(kind, t.key), html: `${icon(KIND_META[kind].icon, 15)} ${escapeHtml(t.name)}` }))),
       h('button', { class: 'chip', onclick: mergePdfs, html: `${icon('merge', 15)} Merge PDFs` }),
       h('button', { class: 'chip', onclick: imagesToPdf, html: `${icon('image', 15)} Images to PDF` }),
+      h('button', { class: 'chip', onclick: async () => { const fs = await pickFiles({ accept: 'image/*', multiple: true }); if (fs.length) { pendingConvertFiles = fs; location.hash = '#/convert'; } }, html: `${icon('fit', 15)} Resize images` }),
+      h('button', { class: 'chip', onclick: async () => { const [f] = await pickFiles({ accept: 'image/*' }); if (f) openFile(f, { autoRemoveBg: true }); }, html: `${icon('sparkle', 15)} Remove background` }),
+      h('button', { class: 'chip', onclick: async () => { const [f] = await pickFiles({ accept: 'image/*' }); if (f) openFile(f, { startRetouch: true }); }, html: `${icon('eraser', 15)} Remove logo` }),
+      h('button', { class: 'chip', onclick: async () => { const fs = await pickFiles({ accept: 'image/*', multiple: true }); if (fs.length) { pendingConvertFiles = fs; location.hash = '#/convert'; } }, html: `${icon('convert', 15)} Convert images` }),
       h('button', { class: 'chip', onclick: () => { location.hash = '#/convert'; }, html: `${icon('convert', 15)} PDF to Word` }),
     ),
     h('div', { class: 'section-title' }, h('span', {}, 'Recent files'), h('span', { class: 'muted', style: { fontWeight: 400, fontSize: '12px' } }, 'Saved automatically in this browser')),
@@ -487,6 +490,7 @@ async function renderConverter() {
   pendingConvertFiles = null;
   let target = null;
   let layout = 'text';
+  const imgOpt = { resize: { mode: 'none', pct: 50, w: 1920, h: 1080, keep: true }, quality: 0.9, removeBg: false };
 
   const fileList = h('div', { class: 'conv-files' });
   const targetsBox = h('div', { class: 'targets' });
@@ -535,15 +539,50 @@ async function renderConverter() {
         opt('text', 'Editable text', 'Recovers headings, paragraphs and lists as editable text. Best for editing.'),
         opt('exact', 'Exact look', 'Each page becomes a picture, so it looks exactly like the PDF. The text can\'t be edited.'));
     }
+    if (opts.includes('image')) {
+      const r = imgOpt.resize;
+      const num = (key, label) => { const inp = h('input', { class: 'input', type: 'number', min: '1', max: '20000', value: String(r[key] || ''), style: { width: '110px' } }); inp.addEventListener('input', () => { r[key] = +inp.value || 0; }); return h('label', { class: 'field', style: { marginBottom: 0 } }, h('span', {}, label), inp); };
+      const modeSel = h('select', { class: 'select', style: { maxWidth: '260px' } },
+        [['none', 'Keep original size'], ['percent', 'Scale by percentage'], ['max', 'Fit within max width / height'], ['exact', 'Exact width / height']].map(([v, l]) => h('option', { value: v }, l)));
+      modeSel.value = r.mode;
+      const sizeRow = h('div', { class: 'row', style: { marginTop: '8px' } });
+      const drawSize = () => {
+        sizeRow.replaceChildren();
+        if (r.mode === 'percent') {
+          const pct = h('input', { type: 'range', min: '5', max: '300', step: '5', value: String(r.pct), style: { width: '220px', accentColor: 'var(--accent)' } });
+          const lbl = h('strong', {}, `${r.pct}%`);
+          pct.addEventListener('input', () => { r.pct = +pct.value; lbl.textContent = `${r.pct}%`; });
+          sizeRow.append(pct, lbl);
+        } else if (r.mode === 'max') sizeRow.append(num('w', 'Max width (px)'), num('h', 'Max height (px)'));
+        else if (r.mode === 'exact') {
+          const keep = h('input', { type: 'checkbox', checked: r.keep });
+          keep.addEventListener('change', () => { r.keep = keep.checked; });
+          sizeRow.append(num('w', 'Width (px)'), num('h', 'Height (px)'), h('label', { class: 'row', title: 'Leave one box empty to keep proportions' }, keep, 'Keep proportions'));
+        }
+      };
+      modeSel.addEventListener('change', () => { r.mode = modeSel.value; drawSize(); });
+      drawSize();
+      optsBox.append(h('h4', { style: { margin: '16px 0 8px' } }, 'Resize'), modeSel, sizeRow);
+      if (target === 'jpg' || target === 'webp') {
+        const q = h('input', { type: 'range', min: '30', max: '100', step: '5', value: String(Math.round(imgOpt.quality * 100)), style: { width: '220px', accentColor: 'var(--accent)' } });
+        const ql = h('strong', {}, `${Math.round(imgOpt.quality * 100)}%`);
+        q.addEventListener('input', () => { imgOpt.quality = +q.value / 100; ql.textContent = `${q.value}%`; });
+        optsBox.append(h('h4', { style: { margin: '16px 0 8px' } }, 'Quality'), h('div', { class: 'row' }, q, ql, h('span', { class: 'muted', style: { fontSize: '13px' } }, 'Lower = smaller file')));
+      }
+      const bg = h('input', { type: 'checkbox', checked: imgOpt.removeBg });
+      bg.addEventListener('change', () => { imgOpt.removeBg = bg.checked; });
+      optsBox.append(h('label', { class: 'opt', style: { marginTop: '14px' } }, bg,
+        h('div', {}, h('strong', {}, 'Remove background (AI)'), h('small', {}, target === 'jpg' ? 'JPG has no transparency, so the background becomes white. Choose PNG or WebP to keep it transparent.' : 'Keeps the main subject and makes the background transparent. The first use downloads the AI model (about 20 MB).'))));
+    }
     goBtn.disabled = !target || !files.length;
-    if (files.length > 1 && target && files.every((f) => fileKind(f.name) === 'image')) goBtn.lastChild.textContent = `Combine ${files.length} images`;
+    if (files.length > 1 && target && files.every((f) => fileKind(f.name) === 'image')) goBtn.lastChild.textContent = ['png', 'jpg', 'webp'].includes(target) ? `Convert ${files.length} images` : `Combine ${files.length} images`;
     else goBtn.lastChild.textContent = files.length > 1 ? `Convert ${files.length} files` : 'Convert';
   }
 
   async function run() {
     const b = busy('Converting…');
     try {
-      const results = await convertFiles(files, target, { layout, onProgress: b.update });
+      const results = await convertFiles(files, target, { layout, onProgress: b.update, image: imgOpt });
       resultBox.replaceChildren(h('div', { class: 'conv-card' },
         h('h3', { style: { marginTop: 0 } }, 'Done'),
         ...results.map((r) => {

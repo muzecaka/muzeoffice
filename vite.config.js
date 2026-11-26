@@ -76,6 +76,13 @@ export default defineConfig({
         clientsClaim: true,
         cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,mjs,css,html,svg,png,ico,woff2}', 'pdfjs/**/*'],
+        // The background remover (~20 MB) is cached the first time it is used, not at install.
+        globIgnores: ['models/**', '**/*.wasm'],
+        runtimeCaching: [{
+          urlPattern: ({ url }) => url.pathname.startsWith('/models/') || /\/assets\/ort[^/]*\.(wasm|js)$/.test(url.pathname),
+          handler: 'CacheFirst',
+          options: { cacheName: 'muze-ai', expiration: { maxEntries: 10 } },
+        }],
         navigateFallbackDenylist: [/^\/(privacy|terms|share-retry)\.html/, /^\/api\//],
         maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
       },

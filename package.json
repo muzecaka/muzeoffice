@@ -5,7 +5,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "postinstall": "node scripts/copy-pdfjs-assets.js",
+    "postinstall": "node scripts/copy-assets.js",
     "icons": "node scripts/make-icons.mjs"
   },
   "license": "MIT",
@@ -17,6 +17,7 @@
     "jspdf-autotable": "^5.0.9",
     "jszip": "^3.10.2",
     "mammoth": "^1.13.0",
+    "onnxruntime-web": "^1.31.1",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^5.6.205",
     "pptxgenjs": "^4.0.1",

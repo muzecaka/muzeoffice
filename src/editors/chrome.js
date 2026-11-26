@@ -11,6 +11,7 @@ const META = {
   sheet: { icon: 'sheet', cls: 'k-sheet' },
   slides: { icon: 'slides', cls: 'k-slides' },
   pdf: { icon: 'pdf', cls: 'k-pdf' },
+  image: { icon: 'image', cls: 'k-image' },
 };
 
 /**

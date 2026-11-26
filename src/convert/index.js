@@ -14,8 +14,9 @@ export const FORMATS = {
   html: { label: 'HTML', desc: 'Web page' },
   txt: { label: 'Text', desc: 'Plain text' },
   md: { label: 'Markdown', desc: 'Formatted text' },
-  png: { label: 'PNG images', desc: 'One image per page' },
-  jpg: { label: 'JPG images', desc: 'One image per page' },
+  png: { label: 'PNG', desc: 'Image (keeps transparency)' },
+  jpg: { label: 'JPG', desc: 'Image (small, for photos)' },
+  webp: { label: 'WebP', desc: 'Small modern image' },
 };
 
 const TARGETS = {
@@ -23,7 +24,7 @@ const TARGETS = {
   doc: ['pdf', 'docx', 'pptx', 'xlsx', 'csv', 'html', 'txt', 'md'],
   sheet: ['pdf', 'docx', 'pptx', 'xlsx', 'csv', 'ods', 'html', 'txt', 'md'],
   slides: ['pdf', 'docx', 'xlsx', 'html', 'txt', 'md', 'png', 'jpg'],
-  image: ['pdf', 'docx', 'pptx'],
+  image: ['png', 'jpg', 'webp', 'pdf', 'docx', 'pptx'],
 };
 
 export function targetsFor(files) {
@@ -42,6 +43,7 @@ export function targetsFor(files) {
 /** Options that matter for a given conversion (shown in the UI). */
 export function optionsFor(files, target) {
   const kinds = new Set(files.map((f) => fileKind(f.name)));
+  if (kinds.size === 1 && kinds.has('image')) return ['image'];
   if (kinds.has('pdf') && ['docx', 'pptx'].includes(target)) return ['layout'];
   return [];
 }
@@ -82,15 +84,45 @@ async function writeIR(ir, target) {
 }
 
 /** Converts one file (or a set of images, combined) → [{ blob, name }]. */
-export async function convertFiles(files, target, { layout = 'text', onProgress } = {}) {
+export async function convertFiles(files, target, { layout = 'text', onProgress, image } = {}) {
   const results = [];
   const images = files.filter((f) => fileKind(f.name) === 'image');
   const others = files.filter((f) => fileKind(f.name) !== 'image');
 
   if (images.length) {
-    onProgress?.('Reading images…');
-    const ir = await readImages(images);
-    results.push({ blob: await writeIR(ir, target), name: `${images.length === 1 ? baseName(images[0].name) : 'Images'}.${target}` });
+    const io = await import('../lib/imageops.js');
+    const opt = image || {};
+    const prepared = [];
+    for (let i = 0; i < images.length; i++) {
+      const f = images[i];
+      onProgress?.(`Processing image ${i + 1} of ${images.length}…`);
+      let canvas = await io.fileToCanvas(f);
+      if (opt.removeBg) {
+        const { removeBackground } = await import('../lib/bgremove.js');
+        canvas = await removeBackground(canvas, { onProgress });
+      }
+      const t = io.targetSize(canvas.width, canvas.height, opt.resize);
+      if (Math.round(t.w) !== canvas.width || Math.round(t.h) !== canvas.height) canvas = io.resizeCanvas(canvas, t.w, t.h);
+      prepared.push({ canvas, name: baseName(f.name) });
+    }
+    if (['png', 'jpg', 'webp'].includes(target)) {
+      const blobs = [];
+      for (const p of prepared) blobs.push({ blob: await io.canvasToBlob(p.canvas, target, opt.quality ?? 0.9), name: `${p.name}.${target}` });
+      if (blobs.length === 1) results.push(blobs[0]);
+      else {
+        const JSZip = (await import('jszip')).default;
+        const zip = new JSZip();
+        const used = new Set();
+        for (const b of blobs) { let n = b.name, k = 2; while (used.has(n)) n = b.name.replace(/(\.\w+)$/, ` (${k++})$1`); used.add(n); zip.file(n, b.blob); }
+        results.push({ blob: await zip.generateAsync({ type: 'blob' }), name: `images-${target}.zip` });
+      }
+    } else {
+      const files2 = [];
+      for (const p of prepared) files2.push(new File([await io.canvasToBlob(p.canvas, 'png')], `${p.name}.png`, { type: 'image/png' }));
+      onProgress?.('Combining images…');
+      const ir = await readImages(files2);
+      results.push({ blob: await writeIR(ir, target), name: `${images.length === 1 ? baseName(images[0].name) : 'Images'}.${target}` });
+    }
   }
 
   for (const file of others) {
