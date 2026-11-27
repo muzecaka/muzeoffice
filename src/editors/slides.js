@@ -540,6 +540,15 @@ export async function mount(root, record, app) {
     { name: 'Insert', groups: [
       [tbBtn('plus', 'New slide (title and content)', () => addSlide('title-content'), { big: true, text: 'New Slide' })],
       [tbBtn('text', 'Text box', addTextBox, { big: true, text: 'Text Box' }), tbBtn('image', 'Picture', insertImage, { big: true }), shapeBtn, tbBtn('table', 'Table', () => editTable(null), { big: true })],
+      [tbBtn('sign', 'Signature: draw, type or upload your signature', async () => {
+        const { getSignature } = await import('../lib/signature.js');
+        const sig = await getSignature();
+        if (!sig) return;
+        const img = await loadImage(sig);
+        const w = 240, hh = Math.round((img.naturalHeight / img.naturalWidth) * w);
+        addElement({ type: 'image', src: sig, x: W - w - 60, y: H - hh - 50, w, h: hh });
+        toast('Signature added. Drag to move; drag a corner to resize.', 'success');
+      }, { big: true, text: 'Signature' })],
     ] },
     { name: 'Design', groups: [
       [...themeKeys.slice(0, 2).map(([k, t]) => themeBtn(k, t))],

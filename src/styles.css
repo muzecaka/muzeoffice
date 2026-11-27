@@ -470,6 +470,7 @@ dialog.modal::backdrop { background: rgba(15, 17, 23, .5); }
 .img-stage.panning { cursor: grabbing; }
 .img-stage[data-tool="pen"] .img-holder, .img-stage[data-tool="eraser"] .img-holder, .img-stage[data-tool="restore"] .img-holder, .img-stage[data-tool="pickcolor"] .img-holder { cursor: crosshair; touch-action: none; }
 .img-stage[data-tool="text"] .img-holder { cursor: text; }
+.img-stage[data-tool="sign"] .img-holder { cursor: copy; }
 .crop-box { position: absolute; border: 2px solid #fff; outline: 1px solid rgba(0, 0, 0, .6); box-shadow: 0 0 0 9999px rgba(0, 0, 0, .45); cursor: move; touch-action: none; }
 .crop-box .handle { position: absolute; width: 14px; height: 14px; background: #fff; border: 2px solid #4f46e5; border-radius: 3px; }
 .crop-size { position: absolute; left: 50%; bottom: -26px; transform: translateX(-50%); background: rgba(0, 0, 0, .7); color: #fff; font-size: 11px; padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
@@ -524,6 +525,13 @@ dialog.modal::backdrop { background: rgba(15, 17, 23, .5); }
 .pdf-pages.panning, .pdf-pages.panning .ann-layer, .pdf-pages.panning .ann { cursor: grabbing !important; user-select: none; }
 .editor:fullscreen { background: var(--bg); }
 .sig-pad { width: 100%; height: 180px; border: 1px solid var(--border); border-radius: 10px; background: #fff; touch-action: none; display: block; }
+.sig-tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+.sig-tabs .btn.on, .sig-font.on, .sig-ink.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.sig-ink { font-size: 20px; width: 40px; padding: 0; }
+.sig-ink.on { outline: 2px solid var(--accent); }
+.sig-saved { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+.sig-saved img { max-height: 44px; max-width: 220px; background: #fff; border-radius: 6px; padding: 2px 6px; }
+.place-ghost { position: fixed; pointer-events: none; z-index: 950; opacity: .75; outline: 2px dashed var(--accent); outline-offset: 2px; transform: translate(-50%, -50%); }
 @media (max-width: 760px) {
   .pdf-wrap { grid-template-columns: 1fr; }
   .pdf-thumbs { display: none; }

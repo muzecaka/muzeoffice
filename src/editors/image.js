@@ -46,6 +46,7 @@ export async function mount(root, record, app) {
   let zoom = 1, fitMode = true;
   let tool = 'pan';
   let adjust = { ...DEFAULT_ADJUST };
+  let pendingSig = null;
   let color = '#e11d48', brush = 12, tolerance = 32, contiguous = true, quality = 0.9, markSize = 28;
 
   // ---- layout ----
@@ -196,11 +197,22 @@ export async function mount(root, record, app) {
   const clearMarks = () => { resetMask(); render(); };
 
   holder.addEventListener('pointerdown', (e) => {
-    if (!['pen', 'eraser', 'restore', 'text', 'pickcolor'].includes(tool) || e.button !== 0) return;
+    if (!['pen', 'eraser', 'restore', 'text', 'pickcolor', 'sign'].includes(tool) || e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
     const [x, y] = toImg(e);
     if (tool === 'text') { placeText(x, y); return; }
+    if (tool === 'sign') {
+      if (!pendingSig) return;
+      const out = cloneCanvas(cur);
+      const sw = Math.max(40, Math.round(cur.width * 0.28)), sh = Math.round(sw * (pendingSig.height / pendingSig.width));
+      out.getContext('2d').drawImage(pendingSig, Math.round(x - sw / 2), Math.round(y - sh / 2), sw, sh);
+      pendingSig = null;
+      setTool('pan');
+      commit(out, { keepRestore: true });
+      toast('Signature added (Ctrl+Z to undo)', 'success');
+      return;
+    }
     if (tool === 'pickcolor') { commit(removeColor(cur, x, y, tolerance, contiguous), { keepRestore: true }); return; }
     if (tool === 'restore' && !restoreSource) return;
     const work = cloneCanvas(cur);
@@ -430,6 +442,14 @@ export async function mount(root, record, app) {
       [toolBtn('pen', 'pen', 'Pen'), toolBtn('eraser', 'eraser', 'Eraser: makes pixels transparent')],
       [tbRow(colorPick), tbField('Size', brushSel)],
       [toolBtn('text', 'text', 'Text: click where it should go', { big: true, text: 'Add Text' })],
+      [tbBtn('sign', 'Signature: draw, type or upload, then click to place', async () => {
+        const { getSignature } = await import('../lib/signature.js');
+        const sig = await getSignature();
+        if (!sig) return;
+        pendingSig = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = sig; });
+        setTool('sign');
+        toast('Click on the image where the signature should go', 'info', 4000);
+      }, { big: true, text: 'Signature' })],
     ] },
     { name: 'Background', groups: [
       [tbBtn('sparkle', 'Remove background (AI)', aiRemove, { big: true, text: 'Remove Background' })],
@@ -463,7 +483,7 @@ export async function mount(root, record, app) {
   zoomPct.addEventListener('click', () => setZoom('fit'));
   const sbFit = sbb('fit', 'Fit to window', () => setZoom('fit'));
   statusBar.append(info, h('span', { class: 'sb-spacer' }), sbb('hand', 'Pan', () => setTool('pan')), h('span', { class: 'sb-sep' }), sbFit, sbb('zoomOut', 'Zoom out', () => setZoom(zoom / 1.25)), zoomSlider, sbb('zoomIn', 'Zoom in', () => setZoom(zoom * 1.25)), zoomPct);
-  const HINT = { pan: '', crop: 'Crop: drag the box, Enter to apply', pen: 'Pen: draw on the image', eraser: 'Eraser: drag to make areas transparent', restore: 'Restore: drag to bring back removed areas', text: 'Text: click where it should go', pickcolor: 'Remove color: click the background', mark: 'Paint over the logo, then press Remove', markbox: 'Drag a box around the logo, then press Remove' };
+  const HINT = { pan: '', crop: 'Crop: drag the box, Enter to apply', pen: 'Pen: draw on the image', eraser: 'Eraser: drag to make areas transparent', restore: 'Restore: drag to bring back removed areas', text: 'Text: click where it should go', pickcolor: 'Remove color: click the background', sign: 'Click where the signature should go', mark: 'Paint over the logo, then press Remove', markbox: 'Drag a box around the logo, then press Remove' };
   function syncStatus() {
     info.textContent = `${cur.width} × ${cur.height} px · ${(data.format || 'png').toUpperCase()}${HINT[tool] ? ` · ${HINT[tool]}` : ''}`;
     zoomSlider.value = String(Math.round(zoom * 100));

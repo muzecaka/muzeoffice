@@ -410,6 +410,23 @@ export async function mount(root, record, app) {
 
   function wireLayer(p, layer) {
     layer.addEventListener('pointerdown', async (e) => {
+      if (pendingImage && e.button === 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        const r = layer.getBoundingClientRect();
+        const px = (e.clientX - r.left) / zoom, py = (e.clientY - r.top) / zoom;
+        const img = pendingImage;
+        const { w: pw, h: ph } = dims(p);
+        const a = { id: uid(), type: 'image', src: img.src, w: img.w, h: img.h, x: clamp(px - img.w / 2, 0, Math.max(0, pw - img.w)), y: clamp(py - img.h / 2, 0, Math.max(0, ph - img.h)) };
+        p.annots.push(a);
+        setTool('select');
+        selected = { pageId: p.id, annId: a.id };
+        setCurrent(data.pages.indexOf(p));
+        renderAnnots(p);
+        changed();
+        toast(img.signature ? 'Signature added. Drag it to move; drag the corner to resize.' : 'Image added. Drag it to move; drag the corner to resize.', 'success', 3500);
+        return;
+      }
       if (tool === 'pan' || spacePan) return; // handled by the page area (drag to scroll)
       if (e.target.isContentEditable) return;
       const rect = layer.getBoundingClientRect();
@@ -445,18 +462,6 @@ export async function mount(root, record, app) {
         const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); if (moved) changed(); };
         window.addEventListener('pointermove', move);
         window.addEventListener('pointerup', up);
-        return;
-      }
-
-      if (pendingImage) {
-        const img = pendingImage;
-        pendingImage = null;
-        const a = { id: uid(), type: 'image', src: img.src, w: img.w, h: img.h, x: x - img.w / 2, y: y - img.h / 2 };
-        p.annots.push(a);
-        selected = { pageId: p.id, annId: a.id };
-        setTool('select');
-        renderAnnots(p);
-        changed();
         return;
       }
 
@@ -767,39 +772,25 @@ export async function mount(root, record, app) {
 
   // ---------- signature ----------
   async function signatureDialog() {
-    let saved = null;
-    try { saved = localStorage.getItem('muze-signature'); } catch { /* ignore */ }
-    const pad = h('canvas', { class: 'sig-pad' });
-    let drawn = false;
-    const body = h('div', {},
-      h('p', {}, 'Draw your signature below with a mouse, finger or stylus.'),
-      pad,
-      h('div', { class: 'row', style: { marginTop: '8px' } },
-        h('button', { class: 'btn', onclick: () => { const c = pad.getContext('2d'); c.clearRect(0, 0, pad.width, pad.height); drawn = false; } }, 'Clear'),
-        saved ? h('button', { class: 'btn', onclick: () => { place(saved); pad.closest('dialog').querySelector('.modal-head .icon-btn').click(); } }, 'Use saved signature') : null,
-        h('button', { class: 'btn', onclick: async () => { const [f] = await pickFiles({ accept: 'image/*' }); if (f) { place(await blobToDataURL(f)); pad.closest('dialog').querySelector('.modal-head .icon-btn').click(); } } }, 'Upload image')));
-    const res = await modal({
-      title: 'Add signature', body,
-      actions: [{ label: 'Cancel', value: null }, { label: 'Place signature', primary: true, value: () => (drawn ? trimCanvas(pad) : null) }],
-      onOpen: () => {
-        const r = pad.getBoundingClientRect();
-        pad.width = r.width * 2; pad.height = r.height * 2;
-        const c = pad.getContext('2d');
-        c.lineWidth = 4; c.lineCap = 'round'; c.lineJoin = 'round'; c.strokeStyle = '#1e293b';
-        let down = false;
-        const pos = (e) => { const b = pad.getBoundingClientRect(); return [(e.clientX - b.left) * 2, (e.clientY - b.top) * 2]; };
-        pad.addEventListener('pointerdown', (e) => { down = true; pad.setPointerCapture(e.pointerId); c.beginPath(); c.moveTo(...pos(e)); });
-        pad.addEventListener('pointermove', (e) => { if (!down) return; c.lineTo(...pos(e)); c.stroke(); drawn = true; });
-        pad.addEventListener('pointerup', () => { down = false; });
-      },
-    });
-    if (res) { try { localStorage.setItem('muze-signature', res); } catch { /* ignore */ } place(res); }
+    const { getSignature } = await import('../lib/signature.js');
+    const src = await getSignature();
+    if (src) place(src, { signature: true });
   }
-  async function place(src) {
+  let ghost = null;
+  const moveGhost = (e) => { if (ghost) { ghost.style.left = `${e.clientX}px`; ghost.style.top = `${e.clientY}px`; } };
+  let placeHint = null;
+  function clearGhost() { ghost?.remove(); ghost = null; placeHint?.dismiss(); placeHint = null; window.removeEventListener('pointermove', moveGhost); }
+  /** Arms placement: a preview follows the pointer until the user clicks on a page (Esc cancels). */
+  async function place(src, { signature = false, width = 180 } = {}) {
     const img = await loadImage(src);
-    const w = 160, hh = (img.naturalHeight / img.naturalWidth) * w;
-    pendingImage = { src, w, h: hh };
-    toast('Click on the page where the image should go');
+    const w = Math.min(width, img.naturalWidth), hh = (img.naturalHeight / img.naturalWidth) * w;
+    setTool('select');
+    pendingImage = { src, w, h: hh, signature };
+    clearGhost();
+    ghost = h('img', { src, class: 'place-ghost', alt: '', style: { width: `${w * zoom}px`, left: '-1000px', top: '-1000px' } });
+    document.body.append(ghost);
+    window.addEventListener('pointermove', moveGhost);
+    placeHint = toast(signature ? 'Click on the page where your signature should go (Esc to cancel)' : 'Click on the page where the image should go (Esc to cancel)', 'info', 8000);
     boxClass('text');
   }
   async function insertImage() {
@@ -807,11 +798,7 @@ export async function mount(root, record, app) {
     if (!f) return;
     const { normalizeImage } = await import('../convert/ir.js');
     const src = (await normalizeImage(await blobToDataURL(f), 2400, true)).src;
-    const img = await loadImage(src);
-    const w = Math.min(240, img.naturalWidth);
-    pendingImage = { src, w, h: (img.naturalHeight / img.naturalWidth) * w };
-    toast('Click on the page where the image should go');
-    boxClass('text');
+    await place(src, { width: 240 });
   }
 
   // ---------- compress ----------
@@ -851,6 +838,7 @@ export async function mount(root, record, app) {
     if (t === 'redact' && !redactTipShown) { redactTipShown = true; toast('Drag over sensitive content. When you download, redacted pages are flattened so the content is permanently removed.', 'info', 6000); }
     tool = t;
     pendingImage = null;
+    clearGhost?.();
     for (const [k, list] of Object.entries(toolBtns)) for (const b of list) b.classList.toggle('on', k === t);
     syncStatus?.();
     boxClass(t);
@@ -1084,20 +1072,9 @@ export async function mount(root, record, app) {
       ro.disconnect();
       document.removeEventListener('keydown', onKey);
       document.removeEventListener('keyup', onKeyUp);
+      clearGhost();
       frame.destroy();
       pdf?.destroy();
     },
   };
-}
-
-function trimCanvas(c) {
-  const ctx = c.getContext('2d');
-  const { data, width, height } = ctx.getImageData(0, 0, c.width, c.height);
-  let x0 = width, y0 = height, x1 = 0, y1 = 0;
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) if (data[(y * width + x) * 4 + 3] > 10) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-  if (x1 <= x0 || y1 <= y0) return null;
-  const out = document.createElement('canvas');
-  out.width = x1 - x0 + 8; out.height = y1 - y0 + 8;
-  out.getContext('2d').drawImage(c, x0 - 4, y0 - 4, out.width, out.height, 0, 0, out.width, out.height);
-  return out.toDataURL('image/png');
 }

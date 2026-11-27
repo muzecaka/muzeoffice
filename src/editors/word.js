@@ -220,6 +220,12 @@ export async function mount(root, record, app) {
     { name: 'Insert', groups: [
       [tableBtn, tbBtn('image', 'Picture', insertPicture, { big: true })],
       [linkBtn, tbBtn('pagebreak', 'Page break', () => insertHtml('<hr class="page-break"><p><br></p>'))],
+      [tbBtn('sign', 'Signature: draw, type or upload your signature', async () => {
+        saveSel();
+        const { getSignature } = await import('../lib/signature.js');
+        const sig = await getSignature();
+        if (sig) { insertHtml(`<img src="${sig}" alt="Signature" style="height:64px;width:auto">`); toast('Signature added. Click it to resize.', 'success'); }
+      }, { big: true, text: 'Signature' })],
       [tbBtn('line', 'Horizontal line', () => exec('insertHorizontalRule')), tbBtn('text', 'Date & time', () => exec('insertText', new Date().toLocaleString()))],
       [tbBtn('list', 'Bulleted list', () => exec('insertUnorderedList')), tbBtn('listOl', 'Numbered list', () => exec('insertOrderedList'))],
     ] },

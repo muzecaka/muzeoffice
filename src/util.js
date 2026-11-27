@@ -183,7 +183,9 @@ export function toast(message, type = 'info', ms = 3200) {
   const t = h('div', { class: `toast toast-${type}`, role: 'status' }, message);
   box.append(t);
   requestAnimationFrame(() => t.classList.add('show'));
-  setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 300); }, ms);
+  const dismiss = () => { t.classList.remove('show'); setTimeout(() => t.remove(), 300); };
+  setTimeout(dismiss, ms);
+  return { dismiss };
 }
 
 export function busy(message = 'Working…') {
