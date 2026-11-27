@@ -412,6 +412,7 @@ async function renderHome() {
       ...Object.entries(TEMPLATES).flatMap(([kind, list]) => list.filter((t) => t.key !== 'blank').map((t) =>
         h('button', { class: 'chip', onclick: () => newFile(kind, t.key), html: `${icon(KIND_META[kind].icon, 15)} ${escapeHtml(t.name)}` }))),
       h('button', { class: 'chip', onclick: mergePdfs, html: `${icon('merge', 15)} Merge PDFs` }),
+      h('button', { class: 'chip', onclick: async () => { const fs = await pickFiles({ accept: '.pdf', multiple: true }); if (fs.length) { pendingConvertFiles = fs; pendingTarget = 'pdf'; location.hash = '#/convert'; } }, html: `${icon('download', 15)} Compress PDF` }),
       h('button', { class: 'chip', onclick: imagesToPdf, html: `${icon('image', 15)} Images to PDF` }),
       h('button', { class: 'chip', onclick: async () => { const fs = await pickFiles({ accept: 'image/*', multiple: true }); if (fs.length) { pendingConvertFiles = fs; location.hash = '#/convert'; } }, html: `${icon('fit', 15)} Resize images` }),
       h('button', { class: 'chip', onclick: async () => { const [f] = await pickFiles({ accept: 'image/*' }); if (f) openFile(f, { autoRemoveBg: true }); }, html: `${icon('sparkle', 15)} Remove background` }),
@@ -499,13 +500,18 @@ function wireDrop(el, onFiles) {
 // ---------------- converter ----------------
 
 let pendingConvertFiles = null;
+let pendingTarget = null;
 
+let pdfLevels = null;
 async function renderConverter() {
+  pdfLevels ||= await import('./lib/pdfcompress.js');
   document.title = 'Convert – MuzeOffice';
   const { targetsFor, optionsFor, convertFiles, FORMATS } = await import('./convert/index.js');
   let files = pendingConvertFiles || [];
   pendingConvertFiles = null;
-  let target = null;
+  let target = pendingTarget;
+  pendingTarget = null;
+  let compressLevel = 'recommended';
   let layout = 'text';
   const imgOpt = { resize: { mode: 'none', pct: 50, w: 1920, h: 1080, keep: true }, quality: 0.9, removeBg: false };
   const mediaOpt = { quality: 'original' };
@@ -541,12 +547,13 @@ async function renderConverter() {
         h('button', { class: 'icon-btn', 'aria-label': 'Remove', html: icon('x', 16), onclick: () => { files.splice(i, 1); target = null; refresh(); } }));
     }));
     const targets = targetsFor(files);
+    const allPdf = files.length && files.every((f) => fileKind(f.name) === 'pdf');
     stepTarget.hidden = !files.length;
     if (files.length && !targets.length) targetsBox.replaceChildren(h('p', { class: 'muted' }, 'These files can\'t be converted together. Convert files of one type at a time.'));
     else targetsBox.replaceChildren(...targets.map((t) => h('button', {
       class: `target${t === target ? ' active' : ''}`,
       onclick: () => { target = t; refresh(); },
-    }, h('div', {}, h('div', { class: 'ext' }, FORMATS[t].label), h('small', {}, `.${t} · ${FORMATS[t].desc}`)))));
+    }, h('div', {}, h('div', { class: 'ext' }, t === 'pdf' && allPdf ? 'Compress PDF' : FORMATS[t].label), h('small', {}, t === 'pdf' && allPdf ? 'Smaller file, same pages' : `.${t} · ${FORMATS[t].desc}`)))));
     const opts = target ? optionsFor(files, target) : [];
     optsBox.replaceChildren();
     if (opts.includes('layout')) {
@@ -624,6 +631,13 @@ async function renderConverter() {
       optsBox.append(h('p', { class: 'muted', style: { fontSize: '13px', lineHeight: 1.5, margin: '10px 0 0' } },
         'Converted on your device using its built-in video and audio encoders, so speed depends on your device. Large videos can take a while; keep this tab open.'));
     }
+    if (opts.includes('compress')) {
+      const { LEVELS } = pdfLevels;
+      optsBox.append(h('h4', { style: { margin: '16px 0 8px' } }, 'Compression'),
+        ...Object.entries(LEVELS).map(([k, l]) => h('label', { class: 'opt' },
+          h('input', { type: 'radio', name: 'compress', checked: compressLevel === k, onchange: () => { compressLevel = k; } }),
+          h('div', {}, h('strong', {}, l.label), h('small', {}, l.desc)))));
+    }
     goBtn.disabled = !target || !files.length;
     if (files.length > 1 && target && files.every((f) => fileKind(f.name) === 'image')) goBtn.lastChild.textContent = ['png', 'jpg', 'webp'].includes(target) ? `Convert ${files.length} images` : `Combine ${files.length} images`;
     else goBtn.lastChild.textContent = files.length > 1 ? `Convert ${files.length} files` : 'Convert';
@@ -632,14 +646,14 @@ async function renderConverter() {
   async function run() {
     const b = busy('Converting…');
     try {
-      const results = await convertFiles(files, target, { layout, onProgress: b.update, image: imgOpt, media: mediaOpt });
+      const results = await convertFiles(files, target, { layout, onProgress: b.update, image: imgOpt, media: mediaOpt, compress: compressLevel });
       resultBox.replaceChildren(h('div', { class: 'conv-card' },
         h('h3', { style: { marginTop: 0 } }, 'Done'),
         ...results.map((r) => {
           const outKind = fileKind(r.name);
           return h('div', { class: 'conv-file' },
             h('div', { html: icon('check', 18), style: { color: 'var(--success)' } }),
-            h('div', { class: 'name' }, r.name),
+            h('div', { class: 'name' }, r.name, r.info ? h('div', { class: 'muted', style: { fontSize: '12px' } }, r.info.changed ? `${pdfLevels.fmtSize(r.info.before)} → ${pdfLevels.fmtSize(r.info.after)} (−${Math.round(100 - (r.info.after / r.info.before) * 100)}%)` : `Already optimised (${pdfLevels.fmtSize(r.info.before)}) — try a stronger level`) : null),
             outKind && loaders[outKind] ? h('button', { class: 'btn', onclick: () => openFile(new File([r.blob], r.name, { type: r.blob.type })) }, 'Open in editor') : null,
             h('button', { class: 'btn btn-primary', onclick: () => downloadBlob(r.blob, r.name) }, h('span', { html: icon('download', 16) }), 'Download'));
         })));
@@ -653,7 +667,7 @@ async function renderConverter() {
 
   const matrix = h('table', { class: 'matrix' },
     h('tr', {}, h('th', {}, 'From'), h('th', {}, 'To')),
-    [['PDF', 'Word, PowerPoint, Excel, CSV, Text, HTML, Markdown, PNG/JPG'],
+    [['PDF', 'Compressed PDF, Word, PowerPoint, Excel, CSV, Text, HTML, Markdown, PNG/JPG'],
       ['Word / HTML / Text / Markdown', 'PDF, PowerPoint, Excel, CSV, HTML, Text, Markdown, Word'],
       ['Excel / CSV / ODS', 'PDF, Word, PowerPoint, Excel, CSV, ODS, HTML, Text'],
       ['PowerPoint', 'PDF, Word, Excel, HTML, Text, PNG/JPG'],

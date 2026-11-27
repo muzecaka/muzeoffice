@@ -814,6 +814,35 @@ export async function mount(root, record, app) {
     boxClass('text');
   }
 
+  // ---------- compress ----------
+  async function compressDialog() {
+    const { LEVELS, compressPdf, fmtSize } = await import('../lib/pdfcompress.js');
+    let level = 'recommended';
+    const ok = await modal({
+      title: 'Compress PDF',
+      body: h('div', {}, h('p', {}, 'Makes the file smaller by shrinking pictures inside it. Your edits are included.'),
+        ...Object.entries(LEVELS).map(([k, l]) => h('label', { class: 'opt' }, h('input', { type: 'radio', name: 'cl', checked: k === level, onchange: () => { level = k; } }), h('div', {}, h('strong', {}, l.label), h('small', {}, l.desc))))),
+      actions: [{ label: 'Cancel', value: false }, { label: 'Compress', primary: true, value: true }],
+      wide: true,
+    });
+    if (!ok) return;
+    const b = busy('Compressing…');
+    let res;
+    try {
+      const bytes = await buildPdf(data);
+      res = await compressPdf(bytes, level, b.update);
+    } catch (err) { console.error(err); toast(`Could not compress: ${err.message}`, 'error'); return; } finally { b.close(); }
+    const pct = Math.round(100 - (res.after / res.before) * 100);
+    const name = `${record.name} (compressed)`;
+    const choice = await modal({
+      title: res.changed ? 'PDF compressed' : 'Already optimised',
+      body: res.changed ? `${fmtSize(res.before)} → ${fmtSize(res.after)} — ${pct}% smaller.` : `This PDF (${fmtSize(res.before)}) can't be made smaller at this level. Try a stronger level, or "Maximum" for scanned documents.`,
+      actions: res.changed ? [{ label: 'Close', value: null }, { label: 'Open as new file', value: 'open' }, { label: 'Download', primary: true, value: 'dl' }] : [{ label: 'OK', value: null }],
+    });
+    if (choice === 'dl') await downloadBlob(new Blob([res.bytes], { type: 'application/pdf' }), `${name}.pdf`);
+    else if (choice === 'open') app.openFile(new File([res.bytes], `${name}.pdf`, { type: 'application/pdf' }));
+  }
+
   // ---------- toolbar ----------
   const toolBtns = {};
   const toolBtn = (key, ic, title, opts) => { const b = tbBtn(ic, title, () => setTool(key), opts); (toolBtns[key] ||= []).push(b); return b; };
@@ -954,7 +983,7 @@ export async function mount(root, record, app) {
       [tl('text'), tbBtn('image', 'Add Picture', insertImage)],
       [tl('highlight'), tl('whiteout')],
       [tbBtn('sign', 'Sign', signatureDialog, { big: true })],
-      [tbBtn('doc', 'PDF to Word', convertTo('docx', 'Word document'), { big: true, text: 'To Word' })],
+      [tbBtn('doc', 'PDF to Word', convertTo('docx', 'Word document'), { big: true, text: 'To Word' }), tbBtn('download', 'Compress PDF: make the file smaller', compressDialog, { big: true, text: 'Compress' })],
       zoomGroup(),
     ] },
     { name: 'Edit', groups: [
@@ -986,6 +1015,7 @@ export async function mount(root, record, app) {
       [tl('whiteout')],
     ] },
     { name: 'Convert', groups: [
+      [tbBtn('download', 'Compress PDF: make the file smaller', compressDialog, { big: true, text: 'Compress PDF' })],
       [tbBtn('doc', 'PDF to Word', convertTo('docx', 'Word document'), { big: true, text: 'To Word' }),
         tbBtn('slides', 'PDF to PowerPoint', convertTo('pptx', 'PowerPoint'), { big: true, text: 'To PowerPoint' }),
         tbBtn('sheet', 'PDF to Excel', convertTo('xlsx', 'Excel'), { big: true, text: 'To Excel' }),

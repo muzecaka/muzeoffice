@@ -356,7 +356,7 @@ export async function mount(root, record, app) {
     try {
       const { removeBackground } = await import('../lib/bgremove.js');
       const before = cur;
-      const out = await removeBackground(cur, { onProgress: b.update });
+      const out = await removeBackground(cur, { mode: bgMode, onProgress: b.update });
       commit(out);
       restoreSource = before;
       toast('Background removed. Use Erase or Restore brushes to touch up the edges.', 'success', 5000);
@@ -397,6 +397,8 @@ export async function mount(root, record, app) {
   contChk.addEventListener('change', () => { contiguous = contChk.checked; });
   const aspectSel = tbSelect([{ value: '0', label: 'Free' }, { value: '1', label: '1:1 Square' }, { value: '1.3333', label: '4:3' }, { value: '1.7778', label: '16:9' }, { value: '1.5', label: '3:2' }, { value: '0.8', label: '4:5' }, { value: '0.5625', label: '9:16 Story' }], 'Crop ratio', (v) => { cropAspect = +v; if (tool === 'crop' && crop) { fitAspect(); drawCrop(); } }, '0');
   const markSel = tbSelect(['10', '18', '28', '40', '60', '90', '140'].map((v) => ({ value: v, label: `${v}px` })), 'Mark brush size', (v) => { markSize = +v; }, '28');
+  let bgMode = (() => { try { return localStorage.getItem('muze-bg-mode') || 'auto'; } catch { return 'auto'; } })();
+  const modeSel = tbSelect([{ value: 'auto', label: 'Auto (recommended)' }, { value: 'graphic', label: 'Logo / graphic' }, { value: 'photo', label: 'Photo (AI only)' }], 'Background removal mode', (v) => { bgMode = v; try { localStorage.setItem('muze-bg-mode', v); } catch { /* ignore */ } }, bgMode);
   const bgColor = tbColor(icon('palette', 16), 'Background color', '#ffffff', () => {});
 
   const ribbonApi = frame.ribbon([
@@ -431,6 +433,7 @@ export async function mount(root, record, app) {
     ] },
     { name: 'Background', groups: [
       [tbBtn('sparkle', 'Remove background (AI)', aiRemove, { big: true, text: 'Remove Background' })],
+      [tbField('Mode', modeSel)],
       [toolBtn('pickcolor', 'cursor', 'Remove color: click a plain background', { big: true, text: 'Remove Color' })],
       [tbField('Tolerance', tolSel), h('label', { class: 'tb-field' }, contChk, h('span', { class: 'tb-caption' }, 'Connected area only'))],
       [toolBtn('eraser', 'eraser', 'Erase brush: remove leftover background'), toolBtn('restore', 'refresh', 'Restore brush: bring back removed parts')],

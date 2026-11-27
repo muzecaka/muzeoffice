@@ -47,6 +47,8 @@ export function targetsFor(files) {
     return [...kinds].map((k) => TARGETS[k]).reduce((a, b) => a.filter((x) => b.includes(x)));
   }
   const kind = [...kinds][0];
+  // PDF → PDF means "compress".
+  if (kind === 'pdf') return ['pdf', ...TARGETS.pdf];
   const exts = new Set(files.map((f) => extOf(f.name)));
   // Same-format output is useful for media (compress, resize, trim) but not for documents.
   if (kind === 'video' || kind === 'audio') return TARGETS[kind];
@@ -56,6 +58,7 @@ export function targetsFor(files) {
 /** Options that matter for a given conversion (shown in the UI). */
 export function optionsFor(files, target) {
   const kinds = new Set(files.map((f) => fileKind(f.name)));
+  if (kinds.size === 1 && kinds.has('pdf') && target === 'pdf') return ['compress'];
   if (kinds.size === 1 && kinds.has('image')) return ['image'];
   if ([...kinds].every((k) => k === 'video' || k === 'audio')) return ['media'];
   if (kinds.has('pdf') && ['docx', 'pptx'].includes(target)) return ['layout'];
@@ -98,7 +101,7 @@ async function writeIR(ir, target) {
 }
 
 /** Converts one file (or a set of images, combined) → [{ blob, name }]. */
-export async function convertFiles(files, target, { layout = 'text', onProgress, image, media } = {}) {
+export async function convertFiles(files, target, { layout = 'text', onProgress, image, media, compress = 'recommended' } = {}) {
   const results = [];
   const images = files.filter((f) => fileKind(f.name) === 'image');
   const avs = files.filter((f) => ['video', 'audio'].includes(fileKind(f.name)));
@@ -155,6 +158,12 @@ export async function convertFiles(files, target, { layout = 'text', onProgress,
     const kind = fileKind(file.name);
     const name = baseName(file.name);
     onProgress?.(`Converting ${file.name}…`);
+    if (kind === 'pdf' && target === 'pdf') {
+      const { compressPdf } = await import('../lib/pdfcompress.js');
+      const res = await compressPdf(new Uint8Array(await readAs(file)), compress, onProgress);
+      results.push({ blob: new Blob([res.bytes], { type: 'application/pdf' }), name: `${name}${res.changed ? ' (compressed)' : ''}.pdf`, info: res });
+      continue;
+    }
     if (kind === 'pdf' && (target === 'png' || target === 'jpg')) {
       results.push(await zipImages(await pdfToImages(file, target, onProgress), name, target));
       continue;
